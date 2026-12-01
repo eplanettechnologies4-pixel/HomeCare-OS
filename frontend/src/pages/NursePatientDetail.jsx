@@ -55,7 +55,12 @@ export default function NursePatientDetail() {
         }
 
         const ptRes = await apiFetch(`/staff-portal/patients/${ptId}/`);
-        if (!ptRes.ok) throw new Error('Patient record not accessible or not assigned to you.');
+        if (!ptRes.ok) {
+          if (ptRes.status === 404 && storePatient?.id === ptId) {
+            useStore.getState().setSelectedPatient(null);
+          }
+          throw new Error('Patient record not accessible or not assigned to you.');
+        }
         const ptJson = await ptRes.json();
         setPatient(ptJson);
       } catch (err) {

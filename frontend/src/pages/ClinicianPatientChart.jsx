@@ -66,6 +66,9 @@ export default function ClinicianPatientChart() {
       setLoading(true);
       const res = await apiFetch(`/staff-portal/patients/${pid}/`);
       if (!res.ok) {
+        if (res.status === 404 && selectedPatient?.id === pid) {
+          useStore.getState().setSelectedPatient(null);
+        }
         throw new Error(res.status === 404 ? 'Patient record not accessible or not assigned to your clinical shift.' : 'Error loading patient record.');
       }
       const pJson = await res.json();

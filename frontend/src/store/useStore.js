@@ -69,6 +69,7 @@ const useStore = create((set, get) => ({
           localStorage.setItem('refresh_token', data.refresh);
         }
         localStorage.setItem('currentUser', JSON.stringify(user));
+        localStorage.removeItem('selectedPatient');
         if (user.role) {
           try { localStorage.setItem('currentRole', user.role); } catch (e) { }
         }
@@ -78,6 +79,7 @@ const useStore = create((set, get) => ({
           userToken: data.access,
           refreshToken: data.refresh,
           currentRole: user.role || 'nurse',
+          selectedPatient: null,
           failedLoginAttempts: 0,
           isLockedOut: false,
         });
@@ -102,6 +104,7 @@ const useStore = create((set, get) => ({
       localStorage.removeItem('refresh_token');
       localStorage.removeItem('currentUser');
       localStorage.removeItem('currentRole');
+      localStorage.removeItem('selectedPatient');
     } catch (e) { }
     set({
       isAuthenticated: false,
@@ -110,6 +113,7 @@ const useStore = create((set, get) => ({
       refreshToken: null,
       currentRole: 'nurse',
       activePage: 'overview',
+      selectedPatient: null,
       staff: [],
       patients: [],
       bookings: [],

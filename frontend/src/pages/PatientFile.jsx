@@ -24,6 +24,13 @@ import PaperNursesNotesSheet from '../components/PaperNursesNotesSheet';
 import NurseVisitBanner from '../components/NurseVisitBanner';
 import { normalizeRole, isClinicianRole, getClinicianConfig, canRoleWriteClinical, CLINICAL_WRITE_ROLES } from '../config/clinicianRoleConfig';
 import { getAllergyInfo } from '../utils/allergyHelpers';
+import {
+  isPatientInList,
+  getUrlPatientId,
+  shouldAutoFetchPatient,
+  resolvePatientFileResponseState,
+  getDirectoryEmptyMessage,
+} from '../utils/patientDirectoryHelpers';
 
 // Master Clinical Records Tiles Catalog
 const TILES_CATALOG = {
@@ -56,11 +63,18 @@ export default function PatientFile() {
   // Patient List State (A1)
   const [patientsList, setPatientsList] = useState([]);
   const [listLoading, setListLoading] = useState(false);
+  const [listLoaded, setListLoaded] = useState(false);
   const [listSearch, setListSearch] = useState('');
   const [listPage, setListPage] = useState(1);
 
+  const explicitUrlPatientId = useMemo(
+    () => getUrlPatientId(typeof window !== 'undefined' ? window.location.search : ''),
+    []
+  );
+
   // Active Patient File Data (A2, A3, B, C)
-  const [activePatientId, setActivePatientId] = useState(selectedPatient?.id || null);
+  const [activePatientId, setActivePatientId] = useState(explicitUrlPatientId || selectedPatient?.id || null);
+  const blocked404IdsRef = useRef(new Set());
   const [patientFileData, setPatientFileData] = useState(null);
   const [hubLoading, setHubLoading] = useState(false);
   const [hubError, setHubError] = useState(null);
@@ -183,6 +197,7 @@ export default function PatientFile() {
         const data = await res.json();
         const items = Array.isArray(data) ? data : (data.results || []);
         setPatientsList(items);
+        setListLoaded(true);
       }
     } catch (e) {
       console.warn('[PatientFile] Failed to load patients list:', e);
@@ -195,12 +210,25 @@ export default function PatientFile() {
     fetchList();
   }, [fetchList]);
 
+  // Clear stale stored patient selection if not in clinician's assigned list once loaded
+  useEffect(() => {
+    if (!listLoaded) return;
+    if (isClinicianRole(currentRole) && activePatientId && activePatientId !== explicitUrlPatientId) {
+      if (!isPatientInList(activePatientId, patientsList)) {
+        setActivePatientId(null);
+        setPatientFileData(null);
+        setSelectedPatient(null);
+        setHubError(null);
+      }
+    }
+  }, [listLoaded, patientsList, currentRole, activePatientId, explicitUrlPatientId, setSelectedPatient]);
+
   // Keep activePatientId in sync with store
   useEffect(() => {
-    if (selectedPatient?.id && selectedPatient.id !== activePatientId) {
+    if (selectedPatient?.id && selectedPatient.id !== activePatientId && !blocked404IdsRef.current.has(selectedPatient.id)) {
       setActivePatientId(selectedPatient.id);
     }
-  }, [selectedPatient]);
+  }, [selectedPatient, activePatientId]);
 
   // ── Fetch Patient File Hub Data ───────────────────────────────────────────
   const loadLockStatus = useCallback(async (pid) => {
@@ -217,10 +245,9 @@ export default function PatientFile() {
   }, []);
 
   const loadPatientFile = useCallback(async (pid) => {
-    if (!pid) return;
+    if (!pid || blocked404IdsRef.current.has(pid)) return;
     setHubLoading(true);
     setHubError(null);
-    loadLockStatus(pid);
     try {
       const res = await apiFetch(`/patients/${pid}/patient-file/`);
       if (res.ok) {
@@ -228,25 +255,38 @@ export default function PatientFile() {
         setHubLocked(false);
         setLockReason('');
         setPatientFileData(data);
-      } else if (res.status === 404) {
-        setHubError('Patient record not found or not assigned to your clinical scope.');
-      } else if (res.status === 403) {
-        const errData = await res.json().catch(() => ({}));
-        if (errData.code === 'patient_file_locked') {
-          setHubLocked(true);
-          setLockReason(errData.detail || 'Patient file locked. Get the PIN from your admin or supervisor.');
-        } else {
-          setHubError('You do not have permission to access internal patient files.');
-        }
+        loadLockStatus(pid);
       } else {
-        setHubError('Failed to load patient file data.');
+        const errData = res.status === 403 ? await res.json().catch(() => ({})) : {};
+        const isExplicitUrl = Boolean(explicitUrlPatientId && Number(explicitUrlPatientId) === Number(pid));
+        const outcome = resolvePatientFileResponseState({
+          status: res.status,
+          errorData: errData,
+          isExplicitUrl,
+        });
+        if (outcome.viewState === 'locked') {
+          setHubLocked(true);
+          setLockReason(outcome.lockReason);
+          loadLockStatus(pid);
+        } else {
+          if (outcome.stopRetrying) {
+            blocked404IdsRef.current.add(pid);
+          }
+          if (outcome.clearSelection) {
+            setPatientFileData(null);
+            setActivePatientId(null);
+            setSelectedPatient(null);
+          }
+          setHubError(outcome.errorMessage || null);
+        }
       }
     } catch (e) {
-      setHubError('Network error while loading patient file.');
+      const outcome = resolvePatientFileResponseState({ status: 0 });
+      setHubError(outcome.errorMessage);
     } finally {
       setHubLoading(false);
     }
-  }, [loadLockStatus]);
+  }, [loadLockStatus, explicitUrlPatientId, setSelectedPatient]);
 
   useEffect(() => {
     if (!lockStatus?.pin_required || !lockStatus?.unlocked || !lockStatus?.expires_at) return undefined;
@@ -294,12 +334,21 @@ export default function PatientFile() {
   }, [activePatientId, activeTile, currentRole]);
 
   useEffect(() => {
-    if (activePatientId) {
-      loadPatientFile(activePatientId);
-    } else {
+    if (!activePatientId) {
       setPatientFileData(null);
+      return;
     }
-  }, [activePatientId, loadPatientFile]);
+    const canFetch = shouldAutoFetchPatient({
+      patientId: activePatientId,
+      patientsList,
+      listLoaded,
+      isScopedClinician: isClinicianRole(currentRole),
+      explicitUrlPatientId,
+    });
+    if (canFetch) {
+      loadPatientFile(activePatientId);
+    }
+  }, [activePatientId, patientsList, listLoaded, currentRole, explicitUrlPatientId, loadPatientFile]);
 
   // ── Fetch Timeline Records with Caching & Abort ──────────────────────────
   const loadTimeline = useCallback(async () => {
@@ -373,25 +422,29 @@ export default function PatientFile() {
   }, []);
 
   useEffect(() => {
-    if (activePatientId) {
+    if (activePatientId && patientFileData?.patient?.id === activePatientId && !hubLocked && !hubError) {
       loadTimeline();
     }
-  }, [activePatientId, activeTile, dateFilter, customFrom, customTo, debouncedSearch, loadTimeline]);
+  }, [activePatientId, patientFileData, hubLocked, hubError, activeTile, dateFilter, customFrom, customTo, debouncedSearch, loadTimeline]);
 
   // Refetch on window focus (Reactive without admin polling)
   useEffect(() => {
     const handleFocus = () => {
-      if (activePatientId) {
+      if (activePatientId && patientFileData?.patient?.id === activePatientId && !blocked404IdsRef.current.has(activePatientId)) {
         loadPatientFile(activePatientId);
-        loadTimeline();
+        if (!hubLocked && !hubError) {
+          loadTimeline();
+        }
       }
     };
     window.addEventListener('focus', handleFocus);
     return () => window.removeEventListener('focus', handleFocus);
-  }, [activePatientId, loadPatientFile, loadTimeline]);
+  }, [activePatientId, patientFileData, hubLocked, hubError, loadPatientFile, loadTimeline]);
 
   // ── Patient Selection Handlers ────────────────────────────────────────────
   const handleSelectPatient = (p) => {
+    blocked404IdsRef.current.delete(p.id);
+    setHubError(null);
     setActivePatientId(p.id);
     setSelectedPatient(p);
   };
@@ -1063,7 +1116,7 @@ export default function PatientFile() {
               ) : (
                 <tr>
                   <td colSpan="6" style={{ padding: '40px', textAlign: 'center', color: '#64748B' }}>
-                    No patient records found matching your search or clinical assignments.
+                    {getDirectoryEmptyMessage({ patientsList, listLoading, listSearch })}
                   </td>
                 </tr>
               )}
@@ -1179,7 +1232,7 @@ export default function PatientFile() {
       {/* ── TOP NAV BAR / RETURN ───────────────────────────────────────────── */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
         <button
-          onClick={() => { setActivePatientId(null); setPatientFileData(null); }}
+          onClick={() => { setActivePatientId(null); setPatientFileData(null); setSelectedPatient(null); setHubError(null); }}
           style={{
             background: 'none',
             border: 'none',
