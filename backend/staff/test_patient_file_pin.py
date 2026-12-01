@@ -681,3 +681,65 @@ def test_generate_duty_pins_includes_buddy_bookings():
 
     call_command('generate_duty_pins', '--confirm')
     assert DutyPIN.objects.filter(staff=buddy_nurse, booking=bk).count() == 1
+
+
+@pytest.mark.django_db
+def test_pin_created_on_direct_booking_create_and_staff_update():
+    admin_user, _ = _make_staff('bkpin_admin', StaffRole.ADMIN, is_staff=True)
+    _, doc_staff = _make_staff('bkpin_doc', StaffRole.DOCTOR)
+    _, buddy_nurse = _make_staff('bkpin_buddy', StaffRole.NURSE)
+    _, rider_staff = _make_staff('bkpin_rider', StaffRole.DELIVERY_RIDER)
+    patient = _make_patient('bkpin')
+    now = timezone.now()
+
+    client = APIClient()
+    client.force_authenticate(user=admin_user)
+
+    # 1. Direct POST /api/bookings/ with FIELD_PIN_ROLES doctor -> DutyPIN created
+    res_doc = client.post('/api/bookings/', {
+        'patient_id': patient.id,
+        'assigned_staff_id': doc_staff.id,
+        'service_type': 'doctor_consultation',
+        'scheduled_time': now.isoformat(),
+        'shift_duration': '4_hours',
+        'status': 'assigned',
+        'address': '123 Test Street',
+        'amount': '0.00',
+    }, format='json')
+    assert res_doc.status_code == 201
+    assert DutyPIN.objects.filter(staff=doc_staff, booking_id=res_doc.json()['id'], is_active=True).count() == 1
+
+    # 2. Direct POST /api/bookings/ with non-FIELD_PIN_ROLES delivery_rider -> no PIN
+    res_rider = client.post('/api/bookings/', {
+        'patient_id': patient.id,
+        'assigned_staff_id': rider_staff.id,
+        'service_type': 'medicine_delivery',
+        'scheduled_time': now.isoformat(),
+        'shift_duration': '4_hours',
+        'status': 'assigned',
+        'address': '123 Test Street',
+        'amount': '0.00',
+    }, format='json')
+    assert res_rider.status_code == 201
+    assert DutyPIN.objects.filter(staff=rider_staff).count() == 0
+
+    # 3. Pending booking updated via PATCH to set buddy_staff_id -> DutyPIN created for buddy
+    res_pend = client.post('/api/bookings/', {
+        'patient_id': patient.id,
+        'service_type': 'nursing',
+        'scheduled_time': (now + datetime.timedelta(days=1)).isoformat(),
+        'shift_duration': '8_hours',
+        'status': 'pending',
+        'address': '123 Test Street',
+        'amount': '0.00',
+    }, format='json')
+    assert res_pend.status_code == 201
+    bk_id = res_pend.json()['id']
+    assert DutyPIN.objects.filter(booking_id=bk_id).count() == 0
+
+    res_patch = client.patch(f'/api/bookings/{bk_id}/', {
+        'buddy_staff_id': buddy_nurse.id,
+        'status': 'assigned',
+    }, format='json')
+    assert res_patch.status_code == 200
+    assert DutyPIN.objects.filter(staff=buddy_nurse, booking_id=bk_id, is_active=True).count() == 1

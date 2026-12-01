@@ -46,10 +46,15 @@ export default function PaperMedicationSheet({ patientId, readOnly = false }) {
     setError(null);
     try {
       const q = start ? `?start_date=${start}` : '';
-      const res = await apiFetch(`/api/patients/${patientId}/mar-sheet/${q}`);
-      setData(res);
-      if (res?.pager?.start_date) {
-        setStartDate(res.pager.start_date);
+      const res = await apiFetch(`/patients/${patientId}/mar-sheet/${q}`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw errData;
+      }
+      const payload = await res.json();
+      setData(payload);
+      if (payload?.pager?.start_date) {
+        setStartDate(payload.pager.start_date);
       }
     } catch (err) {
       console.error('Failed to load MAR sheet:', err);
@@ -82,6 +87,11 @@ export default function PaperMedicationSheet({ patientId, readOnly = false }) {
     setAdminFeedback(null);
   };
 
+  const isPrnSosOrder = Boolean(
+    administerModal?.rx?.is_prn_sos
+    || ['PRN', 'SOS'].includes(String(administerModal?.rx?.frequency_canonical || administerModal?.rx?.frequency || '').toUpperCase())
+  );
+
   const submitAdminister = async (e) => {
     e.preventDefault();
     if (!administerModal) return;
@@ -91,10 +101,15 @@ export default function PaperMedicationSheet({ patientId, readOnly = false }) {
       return;
     }
 
+    if (adminStatus === 'given' && isPrnSosOrder && !adminReason.trim()) {
+      setAdminFeedback({ type: 'error', text: 'A clinical reason is required when administering a PRN/SOS medication.' });
+      return;
+    }
+
     setSubmittingAdmin(true);
     setAdminFeedback(null);
     try {
-      await apiFetch(`/api/patients/${patientId}/mar/administer/`, {
+      const res = await apiFetch(`/patients/${patientId}/mar/administer/`, {
         method: 'POST',
         body: JSON.stringify({
           prescription_id: administerModal.rx.id,
@@ -108,6 +123,10 @@ export default function PaperMedicationSheet({ patientId, readOnly = false }) {
           override_allergy: overrideAllergy,
         }),
       });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw errData;
+      }
 
       setAdminFeedback({ type: 'success', text: 'Medication administration recorded successfully.' });
       setTimeout(() => {
@@ -119,7 +138,7 @@ export default function PaperMedicationSheet({ patientId, readOnly = false }) {
       if (err?.error === 'allergy_conflict') {
         setAllergyAlertMsg(err.detail || 'Patient has a recorded allergy to this medication. Clinical override is required.');
       } else {
-        setAdminFeedback({ type: 'error', text: err?.detail || err?.message || 'Failed to record administration.' });
+        setAdminFeedback({ type: 'error', text: err?.detail || err?.error || err?.message || 'Failed to record administration.' });
       }
     } finally {
       setSubmittingAdmin(false);
@@ -723,17 +742,17 @@ export default function PaperMedicationSheet({ patientId, readOnly = false }) {
                 />
               </div>
 
-              {/* Reason (required for held/refused/omitted) */}
-              {adminStatus !== 'given' && (
+              {/* Reason (required for held/refused/omitted OR PRN/SOS administration) */}
+              {(adminStatus !== 'given' || isPrnSosOrder) && (
                 <div>
                   <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#DC2626', marginBottom: 4 }}>
-                    Reason for Non-Administration *
+                    {adminStatus === 'given' ? 'Clinical Reason (PRN / SOS) *' : 'Reason for Non-Administration *'}
                   </label>
                   <input
                     type="text"
                     value={adminReason}
                     onChange={(e) => setAdminReason(e.target.value)}
-                    placeholder="e.g. Patient refused, NPO for surgery, Low BP"
+                    placeholder={adminStatus === 'given' ? 'e.g. Pain score 7/10, fever 39.0C' : 'e.g. Patient refused, NPO for surgery, Low BP'}
                     required
                     style={{ width: '100%', padding: '7px 10px', borderRadius: 8, border: '1px solid #F87171', fontSize: '13px' }}
                   />

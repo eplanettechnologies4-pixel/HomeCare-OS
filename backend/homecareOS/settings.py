@@ -473,6 +473,7 @@ STAFF_STAGES_ALLOWED_CLINICAL = ('probation', 'active')  # PROVISIONAL - needs H
 # ── Medication Administration Record (MAR) Configuration ───────────────────
 # PROVISIONAL - need clinical sign-off
 MAR_LATE_MINUTES = 60  # Default 60 minutes after slot before marked Late
+MAR_PRN_REASON_REQUIRED = config('MAR_PRN_REASON_REQUIRED', default=True, cast=bool)  # PROVISIONAL - needs clinical sign-off
 
 MAR_ROW_COUNTS = {
     'OD': 1,

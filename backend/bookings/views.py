@@ -261,9 +261,17 @@ class BookingViewSet(viewsets.ModelViewSet):
             return [PublicBookingRateThrottle()]
         return super().get_throttles()
 
-    def perform_update(self, serializer):
-        old_status = serializer.instance.status
+    def perform_create(self, serializer):
         booking = serializer.save()
+        from staff.pin_service import ensure_pin_for_booking
+        ensure_pin_for_booking(booking, actor=self.request.user)
+
+    def perform_update(self, serializer):
+        old_inst = serializer.instance
+        old_status = old_inst.status
+        old_staff_ids = (old_inst.assigned_staff_id, old_inst.buddy_id, old_inst.buddy_staff_id)
+        booking = serializer.save()
+        new_staff_ids = (booking.assigned_staff_id, booking.buddy_id, booking.buddy_staff_id)
         if booking.status == 'cancelled' and old_status != 'cancelled' and booking.patient:
             from staff.duty_service import sync_remove_patient_from_duty
             from staff.models import DutyPIN
@@ -277,6 +285,11 @@ class BookingViewSet(viewsets.ModelViewSet):
                 actor=self.request.user,
                 reason='Booking cancelled',
             )
+        elif booking.status not in ('cancelled', 'completed') and (
+            new_staff_ids != old_staff_ids or old_status in ('cancelled', 'completed')
+        ):
+            from staff.pin_service import ensure_pin_for_booking
+            ensure_pin_for_booking(booking, actor=self.request.user)
 
     @action(detail=True, methods=['post'])
     def cancel(self, request, pk=None):

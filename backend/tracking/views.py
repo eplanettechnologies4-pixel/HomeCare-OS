@@ -1,12 +1,14 @@
 import math
 import logging
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from homecareOS.permissions import is_family_user, IsPatientOrFamilyOwner
+from homecareOS.permissions import get_user_role, is_family_user, IsPatientOrFamilyOwner
 from .models import GeofenceEvent, SOSEvent, AlertRule, LiveVisit, LocationPing
 from .serializers import (
     GeofenceEventSerializer, SOSEventSerializer,
@@ -15,9 +17,19 @@ from .serializers import (
 
 logger = logging.getLogger(__name__)
 
+TRACKING_ADMIN_ROLES = ('super_admin', 'admin', 'branch_manager', 'care_manager')
+TRACKING_CLINICAL_ROLES = (
+    'nurse',
+    'doctor',
+    'physio', 'physiotherapist',
+    'speech', 'speech_therapist',
+    'psychologist', 'psychotherapist',
+    'dietician',
+)
+
 
 def _broadcast_to_channel_layer(message_dict):
-    """Safely broadcast a message to the 'tracking' group and the patient's group if applicable."""
+    """Safely broadcast a tracking message to admin 'tracking', staff, supervisor, and patient groups."""
     try:
         from asgiref.sync import async_to_sync
         from channels.layers import get_channel_layer
@@ -25,12 +37,28 @@ def _broadcast_to_channel_layer(message_dict):
         if channel_layer:
             async_to_sync(channel_layer.group_send)('tracking', message_dict)
 
+            staff_id = message_dict.get('staff_id')
             patient_id = message_dict.get('patient_id')
-            if not patient_id and message_dict.get('booking_id'):
+            supervisor_ids = set()
+            if message_dict.get('booking_id'):
                 from bookings.models import Booking
-                booking = Booking.objects.filter(pk=message_dict['booking_id']).values('patient_id').first()
+                booking = Booking.objects.filter(pk=message_dict['booking_id']).values(
+                    'patient_id', 'assigned_staff_id', 'supervisor_id', 'roster_assignment__supervisor_id'
+                ).first()
                 if booking:
-                    patient_id = booking['patient_id']
+                    if not patient_id:
+                        patient_id = booking['patient_id']
+                    if not staff_id and booking['assigned_staff_id']:
+                        staff_id = booking['assigned_staff_id']
+                    if booking['supervisor_id']:
+                        supervisor_ids.add(booking['supervisor_id'])
+                    if booking['roster_assignment__supervisor_id']:
+                        supervisor_ids.add(booking['roster_assignment__supervisor_id'])
+            if staff_id:
+                async_to_sync(channel_layer.group_send)(f'staff_{staff_id}', message_dict)
+            for sup_id in supervisor_ids:
+                if sup_id and sup_id != staff_id:
+                    async_to_sync(channel_layer.group_send)(f'staff_{sup_id}', message_dict)
             if patient_id:
                 async_to_sync(channel_layer.group_send)(f'patient_{patient_id}', message_dict)
     except Exception as e:
@@ -180,12 +208,36 @@ class LiveVisitViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = LiveVisitSerializer
     permission_classes = [IsAuthenticated, IsPatientOrFamilyOwner]
 
+    def _authorize_and_scope(self, user):
+        role = get_user_role(user)
+        staff = getattr(user, 'staffmember', None)
+        if user.is_superuser or role in TRACKING_ADMIN_ROLES:
+            return 'admin', None
+        if is_family_user(user):
+            return 'family', None
+        if role in TRACKING_CLINICAL_ROLES:
+            if not staff or getattr(staff, 'lifecycle_stage', None) == 'trainee':
+                raise PermissionDenied("Trainees and unlinked clinical accounts cannot access live visit tracking.")
+            return 'clinical', staff
+        raise PermissionDenied("You do not have permission to access live visit tracking.")
+
     def get_queryset(self):
         from bookings.models import Booking
+        mode, staff = self._authorize_and_scope(self.request.user)
+
         active_bookings = Booking.objects.filter(
             status__in=['en_route', 'in_progress'],
             assigned_staff__isnull=False,
         ).select_related('assigned_staff', 'patient')
+
+        if mode == 'family':
+            active_bookings = active_bookings.filter(patient__portal_user=self.request.user)
+        elif mode == 'clinical':
+            active_bookings = active_bookings.filter(
+                Q(assigned_staff=staff)
+                | Q(supervisor=staff)
+                | Q(roster_assignment__supervisor=staff)
+            ).distinct()
 
         for b in active_bookings:
             if not hasattr(b, 'live_visit'):
@@ -202,20 +254,25 @@ class LiveVisitViewSet(viewsets.ReadOnlyModelViewSet):
         qs = LiveVisit.objects.select_related('booking__patient', 'staff').filter(
             booking__status__in=['en_route', 'in_progress']
         )
-        user = self.request.user
-        if is_family_user(user):
-            return qs.filter(booking__patient__portal_user=user)
+        if mode == 'family':
+            return qs.filter(booking__patient__portal_user=self.request.user)
+        if mode == 'clinical':
+            return qs.filter(
+                Q(staff=staff)
+                | Q(booking__supervisor=staff)
+                | Q(booking__roster_assignment__supervisor=staff)
+            ).distinct()
         return qs
 
     def get_object(self):
         user = self.request.user
-        if is_family_user(user):
+        mode, _ = self._authorize_and_scope(user)
+        if mode == 'family':
             lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
             lookup_val = self.kwargs.get(lookup_url_kwarg)
             if lookup_val is not None:
                 target = LiveVisit.objects.filter(**{self.lookup_field: lookup_val}).first()
                 if target and (not target.booking or not target.booking.patient or target.booking.patient.portal_user_id != user.id):
-                    from rest_framework.exceptions import PermissionDenied
                     raise PermissionDenied("You do not have permission to access this live visit.")
         return super().get_object()
 
@@ -661,9 +718,18 @@ class StaffRouteView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, staff_id):
-        if is_family_user(request.user):
-            from rest_framework.exceptions import PermissionDenied
-            raise PermissionDenied("Staff route history is restricted to staff and administrators.")
+        user = request.user
+        role = get_user_role(user)
+        if user.is_superuser or role in TRACKING_ADMIN_ROLES:
+            pass
+        elif is_family_user(user):
+            raise PermissionDenied("Staff route history is restricted to administrators and the staff member themselves.")
+        elif role in TRACKING_CLINICAL_ROLES:
+            staff = _get_staff_from_request(request)
+            if not staff or getattr(staff, 'lifecycle_stage', None) == 'trainee' or int(staff_id) != staff.id:
+                raise PermissionDenied("You do not have permission to view another staff member's route history.")
+        else:
+            raise PermissionDenied("You do not have permission to view staff route history.")
         try:
             limit = max(1, min(int(request.query_params.get('limit', 50)), 200))
         except (TypeError, ValueError):

@@ -2964,5 +2964,66 @@ class PatientFileTests(APITestCase):
         self.assertEqual(res_mark_done.status_code, status.HTTP_200_OK)
         self.assertEqual(ScheduledItem.objects.get(pk=item_id).status, 'done')
 
+    def test_50_mar_prn_reason_required_setting(self):
+        """
+        PRN/SOS 'given' requires a non-empty reason when MAR_PRN_REASON_REQUIRED=True;
+        relaxed when False; held/refused path remains unchanged.
+        """
+        from django.test import override_settings
+
+        prn_rx = Prescription.objects.create(
+            patient=self.patient_assigned,
+            medication='Paracetamol PRN',
+            dosage='500mg',
+            frequency='PRN',
+            route='PO',
+            date=self.now.date(),
+            verification_status='verified',
+        )
+        self.client.force_authenticate(user=self.users['nurse'])
+
+        # 1. Default / True: empty reason with status='given' -> 400 prn_reason_required
+        with override_settings(MAR_PRN_REASON_REQUIRED=True):
+            res_missing = self.client.post(f"/api/patients/{self.patient_assigned.id}/mar/administer/", {
+                'prescription_id': prn_rx.id,
+                'day_number': self.now.weekday(),
+                'slot_time': 'PRN 1',
+                'status': 'given',
+                'reason': '   ',
+            }, format='json')
+            self.assertEqual(res_missing.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(res_missing.data.get('error'), 'prn_reason_required')
+
+            # With reason -> 201
+            res_with_reason = self.client.post(f"/api/patients/{self.patient_assigned.id}/mar/administer/", {
+                'prescription_id': prn_rx.id,
+                'day_number': self.now.weekday(),
+                'slot_time': 'PRN 2',
+                'status': 'given',
+                'reason': 'Fever 38.8C',
+            }, format='json')
+            self.assertEqual(res_with_reason.status_code, status.HTTP_201_CREATED)
+
+            # Not-given/held path does NOT return prn_reason_required
+            res_held = self.client.post(f"/api/patients/{self.patient_assigned.id}/mar/administer/", {
+                'prescription_id': prn_rx.id,
+                'day_number': self.now.weekday(),
+                'slot_time': 'PRN 3',
+                'status': 'held',
+                'reason': 'Patient refused dose',
+            }, format='json')
+            self.assertEqual(res_held.status_code, status.HTTP_201_CREATED)
+
+        # 2. Relaxed setting False: empty reason allowed (201)
+        with override_settings(MAR_PRN_REASON_REQUIRED=False):
+            res_relaxed = self.client.post(f"/api/patients/{self.patient_assigned.id}/mar/administer/", {
+                'prescription_id': prn_rx.id,
+                'day_number': self.now.weekday(),
+                'slot_time': 'PRN 4',
+                'status': 'given',
+                'reason': '',
+            }, format='json')
+            self.assertEqual(res_relaxed.status_code, status.HTTP_201_CREATED)
+
 
 

@@ -1169,6 +1169,17 @@ class PatientViewSet(viewsets.ModelViewSet):
         route = request.data.get('route', '') or prescription.route or 'PO'
         notes = request.data.get('notes', '')
 
+        from .mar_helpers import get_frequency_slots
+        slot_info = get_frequency_slots(prescription.frequency)
+        if getattr(settings, 'MAR_PRN_REASON_REQUIRED', True) and slot_info.get('is_prn_sos') and admin_status == 'given' and not str(reason).strip():
+            return Response(
+                {
+                    'error': 'prn_reason_required',
+                    'detail': 'A clinical reason is required when administering a PRN/SOS medication.',
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         if slot_time:
             already_administered = MARAdministration.objects.filter(
                 prescription=prescription,
