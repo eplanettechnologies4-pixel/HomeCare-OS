@@ -32,6 +32,7 @@ from .scoping import (
     check_nurse_patient_access, filter_queryset_for_nurse,
     check_clinician_patient_access, filter_queryset_for_clinician,
     can_view_psychotherapy_note, is_treating_doctor_for_patient,
+    enforce_long_term_patient_file_write, get_clinical_records_map_for_patients,
 )
 from homecareOS.clinician_permissions import (
     can_user_access_chart_tab, enforce_tab_permission,
@@ -69,6 +70,7 @@ def _save_prescription_record(request, serializer, patient):
         raise PermissionDenied("Staff member in Trainee stage cannot create or transcribe prescriptions.")
 
     check_clinician_patient_access(request.user, patient)
+    enforce_long_term_patient_file_write(patient)
 
     raw_role = get_user_role(request.user)
     role = normalize_clinical_role(raw_role)
@@ -288,6 +290,9 @@ class PatientViewSet(viewsets.ModelViewSet):
             qs = qs.filter(portal_user=user)
         else:
             qs = filter_queryset_for_nurse(qs, user, patient_field=None)
+        care_type = (self.request.query_params.get('care_type') or '').strip().upper()
+        if care_type in ('LONG_TERM', 'SHORT_TERM'):
+            qs = qs.filter(care_type=care_type)
         q = self.request.query_params.get('q') or self.request.query_params.get('search')
         if q:
             qs = qs.filter(
@@ -296,6 +301,18 @@ class PatientViewSet(viewsets.ModelViewSet):
                 Q(mr_number__icontains=q)
             )
         return qs
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        items = list(page) if page is not None else list(queryset)
+        crmap = get_clinical_records_map_for_patients([p.id for p in items])
+        ctx = self.get_serializer_context()
+        ctx['clinical_records_map'] = crmap
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     def get_object(self):
         user = self.request.user
@@ -364,6 +381,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         check_clinician_patient_access(request.user, patient)
         if request.method == 'GET':
             return Response(VitalSignSerializer(patient.vitals.all(), many=True).data)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(request.user, 'vitals', patient=patient)
         staff_member = getattr(request.user, 'staffmember', None) or getattr(request.user, 'staff_profile', None)
         from patients.scoping import is_field_nurse_user
@@ -392,6 +410,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         patient = self.get_object()
         check_clinician_patient_access(request.user, patient)
         if request.method == 'POST':
+            enforce_long_term_patient_file_write(patient)
             enforce_clinical_write_permission(request.user, 'nurse_notes', patient=patient)
             staff = getattr(request.user, 'staffmember', None)
             note_text = request.data.get('note', '') or request.data.get('notes', '')
@@ -464,6 +483,7 @@ class PatientViewSet(viewsets.ModelViewSet):
             return Response(data)
 
         # POST: create lab order
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(request.user, 'lab_orders', patient=patient)
         staff = getattr(request.user, 'staffmember', None)
         test_name = request.data.get('test_name', 'General Lab Order')
@@ -503,6 +523,7 @@ class PatientViewSet(viewsets.ModelViewSet):
             return Response(DoctorNoteSerializer(notes, many=True).data)
 
         # POST: create doctor note
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(request.user, 'doctor_notes', patient=patient)
         staff = getattr(request.user, 'staffmember', None)
         notes_text = request.data.get('notes', '')
@@ -561,6 +582,7 @@ class PatientViewSet(viewsets.ModelViewSet):
 
         # PUT/PATCH: immutable if signed
         enforce_tab_permission(request.user, 'doctor_notes', action='write')
+        enforce_long_term_patient_file_write(patient)
         if note.is_signed:
             return Response(
                 {'error': 'Signed clinical entries are immutable. Submit an addendum with an audit reason instead.'},
@@ -578,6 +600,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     def sign_doctor_note(self, request, pk=None, note_id=None):
         patient = self.get_object()
         check_clinician_patient_access(request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(request.user, 'doctor_notes', patient=patient)
         note = get_object_or_404(DoctorNote, pk=note_id, patient=patient)
         staff = getattr(request.user, 'staffmember', None)
@@ -593,6 +616,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     def add_doctor_note_addendum(self, request, pk=None, note_id=None):
         patient = self.get_object()
         check_clinician_patient_access(request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         note = get_object_or_404(DoctorNote, pk=note_id, patient=patient)
         enforce_addendum_permission(request.user, patient, note)
 
@@ -665,6 +689,7 @@ class PatientViewSet(viewsets.ModelViewSet):
             return Response(TherapyNoteSerializer(visible_notes, many=True).data)
 
         # POST: create therapy note
+        enforce_long_term_patient_file_write(patient)
         staff = getattr(request.user, 'staffmember', None)
         discipline = request.data.get('discipline')
         if not discipline:
@@ -751,6 +776,7 @@ class PatientViewSet(viewsets.ModelViewSet):
 
 
         enforce_tab_permission(request.user, 'physiotherapy', action='write')
+        enforce_long_term_patient_file_write(patient)
         if note.is_signed:
             return Response(
                 {'error': 'Signed clinical entries are immutable. Submit an addendum with an audit reason instead.'},
@@ -770,6 +796,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     def sign_therapy_note(self, request, pk=None, note_id=None):
         patient = self.get_object()
         check_clinician_patient_access(request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         note = get_object_or_404(TherapyNote, pk=note_id, patient=patient)
         enforce_clinical_write_permission(request.user, 'therapy_notes', discipline=note.discipline, patient=patient)
         if note.discipline == 'psychotherapy' and not can_view_psychotherapy_note(request.user, note):
@@ -788,6 +815,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     def add_therapy_note_addendum(self, request, pk=None, note_id=None):
         patient = self.get_object()
         check_clinician_patient_access(request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         note = get_object_or_404(TherapyNote, pk=note_id, patient=patient)
         if note.discipline == 'psychotherapy' and not can_view_psychotherapy_note(request.user, note):
             return Response({'detail': 'Not found.'}, status=status.HTTP_404_NOT_FOUND)
@@ -827,6 +855,7 @@ class PatientViewSet(viewsets.ModelViewSet):
             return Response(ClinicalConsentSerializer(consents, many=True).data)
 
         # POST: create consent
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(request.user, 'consents', patient=patient)
         staff = getattr(request.user, 'staffmember', None)
         consent = ClinicalConsent.objects.create(
@@ -861,6 +890,7 @@ class PatientViewSet(viewsets.ModelViewSet):
 
         # POST: create procedure request (Doctor or Nurse)
         enforce_tab_permission(request.user, 'procedures', action='write')
+        enforce_long_term_patient_file_write(patient)
         staff = getattr(request.user, 'staffmember', None)
         if not staff:
             return Response({'error': 'No staff profile found.'}, status=status.HTTP_403_FORBIDDEN)
@@ -893,6 +923,7 @@ class PatientViewSet(viewsets.ModelViewSet):
             return Response(StaffRequestSerializer(requests, many=True).data)
 
         # POST: create referral (Doctor only per authorship matrix)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(request.user, 'referrals', patient=patient)
         staff = getattr(request.user, 'staffmember', None)
         if not staff:
@@ -932,6 +963,7 @@ class PatientViewSet(viewsets.ModelViewSet):
 
         # POST / PUT: Update medical records (doctor only)
         enforce_tab_permission(request.user, 'medical_records', action='write')
+        enforce_long_term_patient_file_write(patient)
         if 'primary_diagnosis' in request.data:
             patient.primary_diagnosis = request.data['primary_diagnosis']
         if 'secondary_diagnoses' in request.data:
@@ -1018,6 +1050,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         from bookings.models import Booking
 
         patient = self.get_object()
+        enforce_long_term_patient_file_write(patient)
 
         # Resolve the submitting staff from JWT
         try:
@@ -1095,6 +1128,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         enforce_clinical_write_permission(request.user, 'mar_administer')
         patient = self.get_object()
         check_clinician_patient_access(request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(request.user, 'mar_administer', patient=patient)
 
         try:
@@ -1266,6 +1300,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         if staff and getattr(staff, 'lifecycle_stage', None) == 'trainee':
             return Response({'detail': 'Staff member in Trainee stage cannot mark clinical records as entered in error.'}, status=status.HTTP_403_FORBIDDEN)
         patient = self.get_object()
+        enforce_long_term_patient_file_write(patient)
         check_clinician_patient_access(request.user, patient)
         vital = get_object_or_404(VitalSign, pk=item_id, patient=patient)
         return handle_mark_entered_in_error(request, patient, vital, 'VitalSign')
@@ -1273,6 +1308,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path=r'nurse-notes/(?P<item_id>\d+)/mark-entered-in-error')
     def mark_patient_nurse_note_entered_in_error(self, request, pk=None, item_id=None):
         patient = self.get_object()
+        enforce_long_term_patient_file_write(patient)
         check_clinician_patient_access(request.user, patient)
         note = get_object_or_404(NurseNote, pk=item_id, patient=patient)
         return handle_mark_entered_in_error(request, patient, note, 'NurseNote')
@@ -1280,6 +1316,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path=r'labs/(?P<item_id>\d+)/mark-entered-in-error')
     def mark_patient_lab_result_entered_in_error(self, request, pk=None, item_id=None):
         patient = self.get_object()
+        enforce_long_term_patient_file_write(patient)
         check_clinician_patient_access(request.user, patient)
         lab_res = get_object_or_404(LabResult, pk=item_id, patient=patient)
         return handle_mark_entered_in_error(request, patient, lab_res, 'LabResult')
@@ -1287,6 +1324,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path=r'mar/(?P<item_id>\d+)/mark-entered-in-error')
     def mark_patient_mar_entered_in_error(self, request, pk=None, item_id=None):
         patient = self.get_object()
+        enforce_long_term_patient_file_write(patient)
         check_clinician_patient_access(request.user, patient)
         mar = get_object_or_404(MARAdministration, pk=item_id, prescription__patient=patient)
         return handle_mark_entered_in_error(request, patient, mar, 'MARAdministration')
@@ -1402,6 +1440,55 @@ class PatientViewSet(viewsets.ModelViewSet):
             status=status.HTTP_200_OK,
         )
 
+    @action(
+        detail=True,
+        methods=['post'],
+        url_path='convert-to-long-term',
+    )
+    def convert_to_long_term(self, request, pk=None):
+        """
+        Admin / Super Admin one-way conversion from SHORT_TERM to LONG_TERM.
+        Keeps every booking and ShortTermServiceNote untouched and logs an AuditLog entry.
+        """
+        role = get_user_role(request.user)
+        if not (request.user.is_superuser or role in ('super_admin', 'admin')):
+            return Response(
+                {'detail': 'Only Admin or Super Admin can admit a short-term patient as long-term.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        patient = get_object_or_404(Patient, pk=pk)
+        previous_care_type = patient.care_type or 'UNSET'
+        if previous_care_type == Patient.CareType.LONG_TERM:
+            return Response(
+                {'detail': 'Patient is already admitted as long-term.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        with transaction.atomic():
+            patient.care_type = Patient.CareType.LONG_TERM
+            patient.is_active = True
+            patient.save(update_fields=['care_type', 'is_active', 'updated_at'])
+
+            actor_name = request.user.get_full_name() or request.user.username
+            AuditLog.objects.create(
+                actor=request.user,
+                actor_name=actor_name,
+                action='Admit Short-Term as Long-Term',
+                target_user=f"Patient {patient.patient_code or patient.mr_number or patient.id}",
+                details=(
+                    f"Patient ID {patient.id} converted from {previous_care_type} to "
+                    f"{Patient.CareType.LONG_TERM} by {actor_name} ({role})."
+                ),
+                ip_address=request.META.get('REMOTE_ADDR') if hasattr(request, 'META') else None,
+                timestamp=timezone.now(),
+            )
+
+        return Response(
+            PatientListSerializer(patient, context={'request': request}).data,
+            status=status.HTTP_200_OK,
+        )
+
 
 class PrescriptionViewSet(viewsets.ModelViewSet):
     queryset = Prescription.objects.all()
@@ -1441,11 +1528,14 @@ class PrescriptionViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_403_FORBIDDEN
             )
 
+        enforce_long_term_patient_file_write(instance.patient)
+
         if role != 'nurse':
             return Response(
                 {'detail': "Only the author nurse may edit a pending transcribed prescription."},
                 status=status.HTTP_403_FORBIDDEN
             )
+
 
         if instance.verification_status != Prescription.VerificationStatus.PENDING_VERIFICATION:
             return Response(
@@ -1578,11 +1668,14 @@ class PatientPrescriptionDetailView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
+
         if role != 'nurse':
             return Response(
                 {'detail': "Only the author nurse may edit a pending transcribed prescription."},
                 status=status.HTTP_403_FORBIDDEN
             )
+
+        enforce_long_term_patient_file_write(prescription.patient)
 
         if prescription.verification_status != Prescription.VerificationStatus.PENDING_VERIFICATION:
             return Response(
@@ -1704,6 +1797,7 @@ class VitalSignViewSet(viewsets.ModelViewSet):
         patient = serializer.validated_data.get('patient')
         if patient:
             check_nurse_patient_access(self.request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(self.request.user, 'vitals', patient=patient)
         save_kwargs = {}
         if not serializer.validated_data.get('recorded_at'):
@@ -1737,6 +1831,7 @@ class VitalSignViewSet(viewsets.ModelViewSet):
         patient = serializer.instance.patient
         if patient:
             check_nurse_patient_access(self.request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(self.request.user, 'vitals', patient=patient)
         serializer.save()
 
@@ -1786,6 +1881,7 @@ class NurseNoteViewSet(viewsets.ModelViewSet):
         patient = serializer.validated_data.get('patient')
         if patient:
             check_nurse_patient_access(self.request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(self.request.user, 'nurse_notes', patient=patient)
         staff_member = getattr(self.request.user, 'staffmember', None) or getattr(self.request.user, 'staff_profile', None)
         outside_visit = False
@@ -1816,6 +1912,7 @@ class NurseNoteViewSet(viewsets.ModelViewSet):
         patient = serializer.instance.patient
         if patient:
             check_nurse_patient_access(self.request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(self.request.user, 'nurse_notes', patient=patient)
         serializer.save()
 
@@ -1865,6 +1962,7 @@ class LabResultViewSet(viewsets.ModelViewSet):
         patient = serializer.validated_data.get('patient')
         if patient:
             check_nurse_patient_access(self.request.user, patient)
+        enforce_long_term_patient_file_write(patient)
         enforce_clinical_write_permission(self.request.user, 'lab_orders', patient=patient)
         serializer.save()
 

@@ -94,6 +94,18 @@ class Patient(models.Model):
     )
 
     # ── Care management (unencrypted) ─────────────────────────────────────────
+    class CareType(models.TextChoices):
+        LONG_TERM = 'LONG_TERM', 'Long term'
+        SHORT_TERM = 'SHORT_TERM', 'Short term service'
+
+    care_type = models.CharField(
+        max_length=20,
+        choices=CareType.choices,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text='Patient service classification: LONG_TERM (admitted) vs SHORT_TERM (one-off)',
+    )
     assigned_care_manager = models.ForeignKey(
         'staff.StaffMember', on_delete=models.SET_NULL,
         null=True, blank=True, related_name='managed_patients'

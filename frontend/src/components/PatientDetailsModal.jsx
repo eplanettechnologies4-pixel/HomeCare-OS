@@ -3,9 +3,33 @@ import { X, Phone, Shield, Stethoscope, Clock, AlertTriangle } from 'lucide-reac
 import apiFetch from '../services/api';
 
 export default function PatientDetailsModal({ isOpen, onClose, patientData, guardianData, treatingConsultant, careManager, staffOnDuty, patientId }) {
-  const [revealedPhone, setRevealedPhone] = useState(guardianData?.phone || null);
+  const [fetchedHub, setFetchedHub] = useState(null);
+  const effGuardian = guardianData || fetchedHub?.guardian || null;
+  const effConsultant = treatingConsultant || fetchedHub?.treating_consultant || null;
+  const effCareManager = careManager || fetchedHub?.care_manager || null;
+  const effStaffOnDuty = (staffOnDuty && staffOnDuty.length > 0) ? staffOnDuty : (fetchedHub?.staff_on_duty || []);
+  const effPatient = fetchedHub?.patient ? { ...patientData, ...fetchedHub.patient } : patientData;
+
+  const [revealedPhone, setRevealedPhone] = useState(effGuardian?.phone || null);
   const [isRevealing, setIsRevealing] = useState(false);
   const [revealError, setRevealError] = useState(null);
+
+  React.useEffect(() => {
+    const pid = patientId || patientData?.id;
+    if (!isOpen || !pid) return;
+    if (guardianData && treatingConsultant !== undefined && careManager !== undefined) return;
+    let cancelled = false;
+    apiFetch(`/patients/${pid}/patient-file/`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          setFetchedHub(data);
+          if (data.guardian?.phone) setRevealedPhone(data.guardian.phone);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isOpen, patientId, patientData?.id, guardianData, treatingConsultant, careManager]);
 
   const formatVal = (v) => {
     if (v === null || v === undefined || v === '' || v === 'None' || v === 'N/A') return '-';
@@ -35,12 +59,12 @@ export default function PatientDetailsModal({ isOpen, onClose, patientData, guar
     }
   };
 
-  const guardianPhoneDisplay = revealedPhone || guardianData?.phone;
-  const canReveal = guardianData?.can_reveal_emergency && !guardianPhoneDisplay;
+  const guardianPhoneDisplay = revealedPhone || effGuardian?.phone;
+  const canReveal = effGuardian?.can_reveal_emergency && !guardianPhoneDisplay;
 
   // Initials fallback
-  const pName = patientData?.full_name || `${patientData?.first_name || ''} ${patientData?.last_name || ''}`.trim() || 'Patient';
-  const initials = pName.split(' ').map(n => n[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'PT';
+  const pName = effPatient?.full_name || `${effPatient?.first_name || ''} ${effPatient?.last_name || ''}`.trim() || 'Patient';
+  const initials = pName.split(/\s+/).map(n => n[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || 'PT';
 
   if (!isOpen) return null;
 
@@ -175,7 +199,7 @@ export default function PatientDetailsModal({ isOpen, onClose, patientData, guar
             </div>
             <div style={{ marginTop: '10px', fontSize: '13px' }}>
               <span style={{ color: '#64748B', display: 'block', fontSize: '11px' }}>Primary Diagnosis</span>
-              <span style={{ color: '#0F172A', fontWeight: 600 }}>{formatVal(patientData?.primary_diagnosis)}</span>
+              <span style={{ color: '#0F172A', fontWeight: 600 }}>{formatVal(effPatient?.primary_diagnosis)}</span>
             </div>
           </div>
 
@@ -186,15 +210,15 @@ export default function PatientDetailsModal({ isOpen, onClose, patientData, guar
                 <Stethoscope size={16} color="#6D28D9" />
                 <span style={{ fontSize: '12px', fontWeight: 700, color: '#6D28D9' }}>Treating Consultant</span>
               </div>
-              {treatingConsultant ? (
+              {effConsultant ? (
                 <div style={{ fontSize: '12px' }}>
-                  <div style={{ fontWeight: 700, color: '#1E1B4B' }}>{treatingConsultant.name}</div>
-                  <div style={{ color: '#6B7280' }}>{treatingConsultant.specialization} ({treatingConsultant.employee_id || '-'})</div>
+                  <div style={{ fontWeight: 700, color: '#1E1B4B' }}>{effConsultant.name}</div>
+                  <div style={{ color: '#6B7280' }}>{effConsultant.specialization} ({effConsultant.employee_id || '-'})</div>
                   <div style={{ marginTop: '4px', color: '#374151', display: 'flex', alignItems: 'center', gap: '4px' }}>
                     <Phone size={12} />
-                    {treatingConsultant.phone && treatingConsultant.phone !== '-' ? (
-                      <a href={`tel:${treatingConsultant.phone}`} style={{ color: '#6D28D9', textDecoration: 'none', fontWeight: 600 }}>
-                        {treatingConsultant.phone}
+                    {effConsultant.phone && effConsultant.phone !== '-' ? (
+                      <a href={`tel:${effConsultant.phone}`} style={{ color: '#6D28D9', textDecoration: 'none', fontWeight: 600 }}>
+                        {effConsultant.phone}
                       </a>
                     ) : (
                       <span>-</span>
@@ -211,15 +235,15 @@ export default function PatientDetailsModal({ isOpen, onClose, patientData, guar
                 <Shield size={16} color="#15803D" />
                 <span style={{ fontSize: '12px', fontWeight: 700, color: '#15803D' }}>Supervisor / Care Manager</span>
               </div>
-              {careManager ? (
+              {effCareManager ? (
                 <div style={{ fontSize: '12px' }}>
-                  <div style={{ fontWeight: 700, color: '#14532D' }}>{careManager.name}</div>
-                  <div style={{ color: '#4B5563' }}>{careManager.role_display} ({careManager.employee_id || '-'})</div>
+                  <div style={{ fontWeight: 700, color: '#14532D' }}>{effCareManager.name}</div>
+                  <div style={{ color: '#4B5563' }}>{effCareManager.role_display} ({effCareManager.employee_id || '-'})</div>
                   <div style={{ marginTop: '4px', color: '#374151', display: 'flex', alignItems: 'center', gap: '4px' }}>
                     <Phone size={12} />
-                    {careManager.phone && careManager.phone !== '-' ? (
-                      <a href={`tel:${careManager.phone}`} style={{ color: '#15803D', textDecoration: 'none', fontWeight: 600 }}>
-                        {careManager.phone}
+                    {effCareManager.phone && effCareManager.phone !== '-' ? (
+                      <a href={`tel:${effCareManager.phone}`} style={{ color: '#15803D', textDecoration: 'none', fontWeight: 600 }}>
+                        {effCareManager.phone}
                       </a>
                     ) : (
                       <span>-</span>
@@ -249,11 +273,11 @@ export default function PatientDetailsModal({ isOpen, onClose, patientData, guar
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '10px', fontSize: '12px' }}>
               <div>
                 <span style={{ color: '#92400E', display: 'block', fontSize: '11px' }}>Guardian Name</span>
-                <strong style={{ color: '#451A03' }}>{formatVal(guardianData?.name)}</strong>
+                <strong style={{ color: '#451A03' }}>{formatVal(effGuardian?.name)}</strong>
               </div>
               <div>
                 <span style={{ color: '#92400E', display: 'block', fontSize: '11px' }}>Relationship</span>
-                <strong style={{ color: '#451A03' }}>{formatVal(guardianData?.relation)}</strong>
+                <strong style={{ color: '#451A03' }}>{formatVal(effGuardian?.relation)}</strong>
               </div>
               <div>
                 <span style={{ color: '#92400E', display: 'block', fontSize: '11px' }}>Emergency Phone</span>
@@ -301,9 +325,9 @@ export default function PatientDetailsModal({ isOpen, onClose, patientData, guar
               </span>
             </div>
 
-            {staffOnDuty && staffOnDuty.length > 0 ? (
+            {effStaffOnDuty && effStaffOnDuty.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {staffOnDuty.map((s, idx) => (
+                {effStaffOnDuty.map((s, idx) => (
                   <div
                     key={idx}
                     style={{

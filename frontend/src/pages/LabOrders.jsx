@@ -8,12 +8,21 @@ import useStore from '../store/useStore';
 import apiFetch, { API_BASE } from '../services/api';
 
 export default function LabOrders() {
+  const labStatusFilter = useStore((s) => s.labStatusFilter);
+  const setLabStatusFilter = useStore((s) => s.setLabStatusFilter);
+
   const [activeTab, setActiveTab] = useState('orders'); // 'orders' | 'tests'
   const [orders, setOrders] = useState([]);
   const [tests, setTests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState(labStatusFilter || '');
+
+  useEffect(() => {
+    if (labStatusFilter !== undefined) {
+      setStatusFilter(labStatusFilter);
+    }
+  }, [labStatusFilter]);
 
   // Modals
   const [showNewOrder, setShowNewOrder] = useState(false);
@@ -89,7 +98,11 @@ export default function LabOrders() {
         (o.patient_name || '').toLowerCase().includes(search.toLowerCase()) ||
         (o.tests_summary || '').toLowerCase().includes(search.toLowerCase()) ||
         `LAB-${o.id}`.toLowerCase().includes(search.toLowerCase());
-      const matchStatus = !statusFilter || o.status === statusFilter;
+      const matchStatus =
+        !statusFilter ||
+        (statusFilter === 'pending_all'
+          ? ['requested', 'collector_assigned', 'sample_collected', 'processing'].includes(o.status)
+          : o.status === statusFilter);
       return matchSearch && matchStatus;
     });
   }, [orders, search, statusFilter]);
@@ -325,11 +338,15 @@ export default function LabOrders() {
         {activeTab === 'orders' && (
           <select
             className="form-select"
-            style={{ width: 190 }}
+            style={{ width: 200 }}
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setLabStatusFilter(e.target.value);
+            }}
           >
             <option value="">All Statuses</option>
+            <option value="pending_all">Pending Orders</option>
             <option value="requested">Requested</option>
             <option value="collector_assigned">Collector Assigned</option>
             <option value="sample_collected">Sample Collected</option>

@@ -13,12 +13,14 @@ class PatientSummarySerializer(serializers.ModelSerializer):
     age = serializers.ReadOnlyField()
     care_manager_name = serializers.CharField(source='assigned_care_manager.full_name', read_only=True)
     source_display = serializers.CharField(source='get_source_display', read_only=True)
+    care_type_display = serializers.CharField(source='get_care_type_display', read_only=True)
 
     class Meta:
         model = Patient
         fields = [
             'id', 'mr_number', 'full_name', 'age', 'gender',
             'primary_diagnosis', 'care_manager_name', 'is_active',
+            'care_type', 'care_type_display',
             'source', 'source_display',
         ]
 
@@ -89,20 +91,31 @@ class PatientListSerializer(serializers.ModelSerializer):
     has_portal_account = serializers.SerializerMethodField()
     portal_username = serializers.SerializerMethodField()
     source_display = serializers.CharField(source='get_source_display', read_only=True)
+    care_type_display = serializers.CharField(source='get_care_type_display', read_only=True)
     photo = serializers.SerializerMethodField()
     is_file_locked = serializers.SerializerMethodField()
+    has_earlier_clinical_records = serializers.SerializerMethodField()
 
     class Meta:
         model = Patient
         fields = [
             'id', 'mr_number', 'patient_code', 'full_name', 'first_name', 'last_name',
             'age', 'date_of_birth', 'gender', 'gender_display',
-            'primary_diagnosis', 'care_manager_name', 'phone', 'photo',
+            'primary_diagnosis', 'assigned_care_manager', 'care_manager_name', 'phone', 'photo',
             'address', 'latitude', 'longitude', 'is_active',
+            'care_type', 'care_type_display',
+            'has_earlier_clinical_records',
             'source', 'source_display',
             'has_portal_account', 'portal_username',
             'is_file_locked',
         ]
+
+    def get_has_earlier_clinical_records(self, obj):
+        crmap = self.context.get('clinical_records_map')
+        if crmap is not None:
+            return bool(crmap.get(obj.id))
+        from patients.scoping import get_clinical_records_map_for_patients
+        return bool(get_clinical_records_map_for_patients([obj.id]).get(obj.id))
 
     def get_is_file_locked(self, obj):
         request = self.context.get('request')
@@ -189,6 +202,7 @@ class PatientDetailSerializer(serializers.ModelSerializer):
     age = serializers.ReadOnlyField()
     gender_display = serializers.CharField(source='get_gender_display', read_only=True)
     source_display = serializers.CharField(source='get_source_display', read_only=True)
+    care_type_display = serializers.CharField(source='get_care_type_display', read_only=True)
     care_manager_name = serializers.CharField(source='assigned_care_manager.full_name', read_only=True)
     active_prescriptions = serializers.SerializerMethodField()
     recent_vitals = serializers.SerializerMethodField()

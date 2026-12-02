@@ -1,3 +1,6 @@
+from decimal import Decimal
+from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
@@ -117,3 +120,115 @@ class MedicineOrderItem(models.Model):
         if not self.price_at_order:
             self.price_at_order = self.medicine.unit_price
         super().save(*args, **kwargs)
+
+
+class Pharmacy(models.Model):
+    """Physical pharmacy location (seeded as Pharmacy 1 and Pharmacy 2, renameable by admin)."""
+    name = models.CharField(max_length=120, unique=True)
+    assigned_user = models.OneToOneField(
+        'auth.User',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='pharmacy_branch',
+        help_text='Single login account scoped strictly to this pharmacy branch.',
+    )
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['id']
+        verbose_name_plural = 'Pharmacies'
+
+    def __str__(self):
+        return self.name
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('Physical deletion of pharmacy records is prohibited.')
+
+
+class PharmacyDailyReport(models.Model):
+    """Manual daily income & expense summary per pharmacy (one row per pharmacy per Asia/Karachi date)."""
+    pharmacy = models.ForeignKey(
+        Pharmacy,
+        on_delete=models.PROTECT,
+        related_name='daily_reports',
+    )
+    report_date = models.DateField(db_index=True)
+    daily_sales = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    daily_expense = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    notes = models.TextField(blank=True, default='')
+    submitted_by = models.ForeignKey(
+        'auth.User',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='submitted_pharmacy_reports',
+    )
+    updated_by = models.ForeignKey(
+        'auth.User',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='updated_pharmacy_reports',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-report_date', 'pharmacy_id']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['pharmacy', 'report_date'],
+                name='uniq_pharmacy_report_date',
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.pharmacy.name} — {self.report_date} (Sales {self.daily_sales} / Expense {self.daily_expense})"
+
+    @property
+    def net(self):
+        return self.daily_sales - self.daily_expense
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('Physical deletion of pharmacy daily reports is prohibited.')
+
+
+class PharmacyDailyReportAudit(models.Model):
+    """Immutable edit/submission trail for PharmacyDailyReport."""
+    report = models.ForeignKey(
+        PharmacyDailyReport,
+        on_delete=models.PROTECT,
+        related_name='audit_logs',
+    )
+    action = models.CharField(max_length=20)
+    actor = models.ForeignKey(
+        'auth.User',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='pharmacy_report_audits',
+    )
+    actor_name = models.CharField(max_length=150, blank=True, default='')
+    previous_values = models.JSONField(null=True, blank=True)
+    new_values = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    def __str__(self):
+        return f"{self.action} on {self.report_id} by {self.actor_name}"
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('Physical deletion of pharmacy report audit logs is prohibited.')

@@ -11,6 +11,7 @@ import { getClinicianConfig, normalizeRole } from '../config/clinicianRoleConfig
 import DoctorOverview from './DoctorOverview';
 import StaffIdCard from '../components/StaffIdCard';
 import StaffOverviewHeader from '../components/StaffOverviewHeader';
+import ShortTermServiceCard from '../components/ShortTermServiceCard';
 
 export default function ClinicianHome() {
   const currentRole = useStore((s) => s.currentRole);
@@ -360,107 +361,153 @@ export default function ClinicianHome() {
             </div>
           </div>
 
-      {/* ── 3. Today's Visits Table ── */}
-      <div
-        className="card"
-        style={{
-          padding: '24px',
-          borderTop: `4px solid ${config.badgeColor}`,
-          background: '#FFFFFF',
-          borderRadius: 14,
-        }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-          <div>
-            <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#111827' }}>
-              Today's Scheduled Visits
-            </h3>
-            <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#6B7280' }}>
-              Patients assigned for clinical rounds, consultations, and therapy sessions today
-            </p>
-          </div>
-          <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#4B5563', background: '#F3F4F6', padding: '4px 10px', borderRadius: 8 }}>
-            {todayVisits.length} Scheduled
-          </span>
-        </div>
+      {/* ── 3. Today's Visits & Short-Term Services ── */}
+      {(() => {
+        const shortTermVisits = todayVisits.filter(
+          (v) => v.care_type === 'SHORT_TERM' || v.patient_care_type === 'SHORT_TERM'
+        );
+        const longTermVisits = todayVisits.filter(
+          (v) => v.care_type !== 'SHORT_TERM' && v.patient_care_type !== 'SHORT_TERM'
+        );
+        return (
+          <>
+            {shortTermVisits.length > 0 && (
+              <div
+                className="card"
+                style={{
+                  padding: '24px',
+                  borderTop: '4px solid #6D28D9',
+                  background: '#FFFFFF',
+                  borderRadius: 14,
+                  marginBottom: 20,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: '#111827' }}>
+                      Short-Term Services ({shortTermVisits.length})
+                    </h3>
+                    <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#6B7280' }}>
+                      One-off consultations & services — record Service Notes here (no ongoing Patient File)
+                    </p>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {shortTermVisits.map((v) => (
+                    <ShortTermServiceCard
+                      key={v.id}
+                      service={v}
+                      allowVisitFlow={false}
+                      onUpdated={() => fetchClinicianData(true)}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
 
-        {todayVisits.length === 0 ? (
-          <div style={{ padding: '36px', textAlign: 'center', background: '#F9FAFB', borderRadius: 12, border: '1px dashed #E5E7EB' }}>
-            <Calendar size={32} style={{ color: '#9CA3AF', margin: '0 auto 8px' }} />
-            <p style={{ margin: 0, fontWeight: 700, color: '#4B5563' }}>No visits scheduled for today</p>
-            <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#9CA3AF' }}>You have no clinical appointments or rounds on the calendar today.</p>
-          </div>
-        ) : (
-          <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.86rem' }}>
-              <thead>
-                <tr style={{ borderBottom: '2px solid #E5E7EB', color: '#6B7280', fontSize: '0.76rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                  <th style={{ padding: '10px 14px' }}>Patient</th>
-                  <th style={{ padding: '10px 14px' }}>Visit Time</th>
-                  <th style={{ padding: '10px 14px' }}>Location</th>
-                  <th style={{ padding: '10px 14px' }}>Visit Type</th>
-                  <th style={{ padding: '10px 14px' }}>Buddy Staff</th>
-                  <th style={{ padding: '10px 14px' }}>Care Manager</th>
-                  <th style={{ padding: '10px 14px' }}>Status</th>
-                  <th style={{ padding: '10px 14px', textAlign: 'right' }}>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {todayVisits.map((v) => (
-                  <tr key={v.id} style={{ borderBottom: '1px solid #F3F4F6' }}>
-                    <td style={{ padding: '14px' }}>
-                      <div style={{ fontWeight: 700, color: '#111827' }}>{v.patient_name}</div>
-                      <div style={{ fontSize: '0.75rem', color: '#6B7280' }}>
-                        {v.patient_code} • MRN: {v.mr_number}
-                      </div>
-                    </td>
-                    <td style={{ padding: '14px', fontWeight: 600, color: '#374151' }}>
-                      {v.visit_time}
-                    </td>
-                    <td style={{ padding: '14px', color: '#4B5563', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <MapPin size={12} style={{ color: '#9CA3AF' }} /> {v.location}
-                      </span>
-                    </td>
-                    <td style={{ padding: '14px', fontWeight: 600, color: config.badgeColor }}>
-                      {v.visit_type}
-                    </td>
-                    <td style={{ padding: '14px', color: '#4B5563' }}>
-                      {v.buddy_staff}
-                    </td>
-                    <td style={{ padding: '14px', color: '#4B5563' }}>
-                      {v.care_manager}
-                    </td>
-                    <td style={{ padding: '14px' }}>
-                      <span
-                        style={{
-                          fontSize: '0.72rem',
-                          fontWeight: 700,
-                          padding: '3px 8px',
-                          borderRadius: 999,
-                          background: v.status === 'in_progress' ? '#EFF6FF' : (v.status === 'completed' ? '#ECFDF5' : '#FAF5FF'),
-                          color: v.status === 'in_progress' ? '#1D4ED8' : (v.status === 'completed' ? '#047857' : '#6D28D9'),
-                        }}
-                      >
-                        {v.status_display}
-                      </span>
-                    </td>
-                    <td style={{ padding: '14px', textAlign: 'right' }}>
-                      <button
-                        onClick={() => handleOpenPatientChart(v)}
-                        className="btn btn-primary btn-sm"
-                        style={{ background: config.badgeColor, borderColor: config.badgeColor, gap: 4, padding: '4px 10px', fontSize: '0.78rem' }}
-                      >
-                        View Chart <ChevronRight size={13} />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
+            <div
+              className="card"
+              style={{
+                padding: '24px',
+                borderTop: `4px solid ${config.badgeColor}`,
+                background: '#FFFFFF',
+                borderRadius: 14,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: '#111827' }}>
+                    Today's Scheduled Visits
+                  </h3>
+                  <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#6B7280' }}>
+                    Patients assigned for clinical rounds, consultations, and therapy sessions today
+                  </p>
+                </div>
+                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#4B5563', background: '#F3F4F6', padding: '4px 10px', borderRadius: 8 }}>
+                  {longTermVisits.length} Scheduled
+                </span>
+              </div>
+
+              {longTermVisits.length === 0 ? (
+                <div style={{ padding: '36px', textAlign: 'center', background: '#F9FAFB', borderRadius: 12, border: '1px dashed #E5E7EB' }}>
+                  <Calendar size={32} style={{ color: '#9CA3AF', margin: '0 auto 8px' }} />
+                  <p style={{ margin: 0, fontWeight: 700, color: '#4B5563' }}>No long-term clinical visits scheduled for today</p>
+                  <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: '#9CA3AF' }}>You have no ongoing patient rounds on the calendar today.</p>
+                </div>
+              ) : (
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.86rem' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '2px solid #E5E7EB', color: '#6B7280', fontSize: '0.76rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        <th style={{ padding: '10px 14px' }}>Patient</th>
+                        <th style={{ padding: '10px 14px' }}>Visit Time</th>
+                        <th style={{ padding: '10px 14px' }}>Location</th>
+                        <th style={{ padding: '10px 14px' }}>Visit Type</th>
+                        <th style={{ padding: '10px 14px' }}>Buddy Staff</th>
+                        <th style={{ padding: '10px 14px' }}>Care Manager</th>
+                        <th style={{ padding: '10px 14px' }}>Status</th>
+                        <th style={{ padding: '10px 14px', textAlign: 'right' }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {longTermVisits.map((v) => (
+                        <tr key={v.id} style={{ borderBottom: '1px solid #F3F4F6' }}>
+                          <td style={{ padding: '14px' }}>
+                            <div style={{ fontWeight: 700, color: '#111827' }}>{v.patient_name}</div>
+                            <div style={{ fontSize: '0.75rem', color: '#6B7280' }}>
+                              {v.patient_code} • MRN: {v.mr_number}
+                            </div>
+                          </td>
+                          <td style={{ padding: '14px', fontWeight: 600, color: '#374151' }}>
+                            {v.visit_time}
+                          </td>
+                          <td style={{ padding: '14px', color: '#4B5563', maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <MapPin size={12} style={{ color: '#9CA3AF' }} /> {v.location}
+                            </span>
+                          </td>
+                          <td style={{ padding: '14px', fontWeight: 600, color: config.badgeColor }}>
+                            {v.visit_type}
+                          </td>
+                          <td style={{ padding: '14px', color: '#4B5563' }}>
+                            {v.buddy_staff}
+                          </td>
+                          <td style={{ padding: '14px', color: '#4B5563' }}>
+                            {v.care_manager}
+                          </td>
+                          <td style={{ padding: '14px' }}>
+                            <span
+                              style={{
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                padding: '3px 8px',
+                                borderRadius: 999,
+                                background: v.status === 'in_progress' ? '#EFF6FF' : (v.status === 'completed' ? '#ECFDF5' : '#FAF5FF'),
+                                color: v.status === 'in_progress' ? '#1D4ED8' : (v.status === 'completed' ? '#047857' : '#6D28D9'),
+                              }}
+                            >
+                              {v.status_display}
+                            </span>
+                          </td>
+                          <td style={{ padding: '14px', textAlign: 'right' }}>
+                            <button
+                              onClick={() => handleOpenPatientChart(v)}
+                              className="btn btn-primary btn-sm"
+                              style={{ background: config.badgeColor, borderColor: config.badgeColor, gap: 4, padding: '4px 10px', fontSize: '0.78rem' }}
+                            >
+                              View Chart <ChevronRight size={13} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </>
+        );
+      })()}
 
       {/* ── 4. High-Alert Patients (Grouped: Critical, Less critical, Mild, Stable) ── */}
       <div

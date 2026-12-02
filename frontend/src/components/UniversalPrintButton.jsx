@@ -235,7 +235,7 @@ export default function UniversalPrintButton({
                       <div style={{ fontSize: '0.84rem' }}>
                         <div style={{ background: '#f8fafc', padding: 12, border: '1px solid #cbd5e1', borderRadius: 6, marginBottom: 16 }}>
                           <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--teal-800)', borderBottom: '1px solid #cbd5e1', paddingBottom: 6, marginBottom: 8 }}>
-                            SOUTH EAST HOSPITAL / HOMECARE OS — NURSES NOTES SHEET (FORM A)
+                            EHEALTH HOSPITAL AT HOME — NURSES NOTES SHEET (FORM A)
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, fontSize: '0.8rem' }}>
                             <div><strong>MR #:</strong> {rec.patient?.mr_number || rec.mr_number || '—'}</div>
@@ -279,7 +279,7 @@ export default function UniversalPrintButton({
                       <div style={{ fontSize: '0.8rem' }}>
                         <div style={{ background: '#f8fafc', padding: 12, border: '1px solid #cbd5e1', borderRadius: 6, marginBottom: 16 }}>
                           <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--teal-800)', borderBottom: '1px solid #cbd5e1', paddingBottom: 6, marginBottom: 8 }}>
-                            SOUTH EAST HOSPITAL — FREQUENT VITAL SIGNS RECORD (FORM B)
+                            EHEALTH HOSPITAL AT HOME — FREQUENT VITAL SIGNS RECORD (FORM B)
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                             <div><strong>Patient:</strong> {rec.patient?.full_name || rec.full_name || 'Patient'}</div>
@@ -330,7 +330,7 @@ export default function UniversalPrintButton({
                       <div style={{ fontSize: '0.8rem' }}>
                         <div style={{ background: '#f8fafc', padding: 12, border: '1px solid #cbd5e1', borderRadius: 6, marginBottom: 16 }}>
                           <div style={{ fontWeight: 800, fontSize: '0.95rem', color: 'var(--teal-800)', borderBottom: '1px solid #cbd5e1', paddingBottom: 6, marginBottom: 8 }}>
-                            SOUTH EAST HOSPITAL — DRUG ADMINISTRATION RECORD (MAR SHEET - FORM C)
+                            EHEALTH HOSPITAL AT HOME — DRUG ADMINISTRATION RECORD (MAR SHEET - FORM C)
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
                             <div><strong>Patient:</strong> {rec.patient?.full_name || rec.full_name || 'Patient'}</div>

@@ -29,7 +29,7 @@ from patients.scoping import get_assigned_patient_ids_for_user, is_field_nurse_u
 from staff.models import StaffMember, RosterAssignment
 from homecareOS.permissions import get_user_role
 from tracking.views import _haversine_distance_meters as haversine_distance_meters
-from bookings.models import Booking, BookingStatus
+from bookings.models import Booking, BookingStatus, CareType, ShortTermServiceNote
 from bookings.services import (
     transition_booking_to_in_progress,
     transition_booking_to_completed,
@@ -150,6 +150,22 @@ def resolve_nurse_booking_for_visit(nurse_staff, patient_id, requested_booking_i
     )
 
     if not assignments:
+        if requested_booking_id:
+            st_booking = (
+                Booking.objects.select_related('patient')
+                .filter(
+                    pk=int(requested_booking_id),
+                    patient_id=patient_id,
+                    care_type=CareType.SHORT_TERM,
+                    roster_assignment__isnull=True,
+                    patient__care_type='SHORT_TERM',
+                )
+                .filter(staff_booking_q(nurse_staff))
+                .exclude(status__in=[BookingStatus.CANCELLED, BookingStatus.COMPLETED])
+                .first()
+            )
+            if st_booking is not None:
+                return st_booking, None, None
         return None, None, "No published duty window found for your shift today."
 
     # Build duty windows
@@ -201,8 +217,21 @@ def resolve_nurse_booking_for_visit(nurse_staff, patient_id, requested_booking_i
             distance_seconds = abs((b.scheduled_time - now).total_seconds())
             eligible.append((b, matched_assign, distance_seconds))
 
-    if not eligible:
-        return None, None, "No matching booking found in your published duty window for this patient."
+        if not eligible:
+            if requested_booking_id:
+                st_booking = next(
+                    (
+                        b for b in candidates
+                        if b.id == int(requested_booking_id)
+                        and b.care_type == CareType.SHORT_TERM
+                        and b.roster_assignment_id is None
+                        and getattr(b.patient, 'care_type', None) == 'SHORT_TERM'
+                    ),
+                    None,
+                )
+                if st_booking is not None:
+                    return st_booking, None, None
+            return None, None, "No matching booking found in your published duty window for this patient."
 
     # Sort deterministically: closest scheduled_time to now, then scheduled_time, then booking id
     eligible.sort(key=lambda item: (item[2], item[0].scheduled_time, item[0].id))
@@ -427,6 +456,22 @@ class NurseVisitEndView(APIView):
                 {'error': 'Visit is already ended.', 'visit_id': visit.id},
                 status=status.HTTP_409_CONFLICT,
             )
+
+        if (
+            getattr(settings, 'SHORT_TERM_PATIENT_FILE_BLOCKED', True)
+            and visit.booking.care_type == CareType.SHORT_TERM
+            and visit.booking.roster_assignment_id is None
+            and getattr(visit.patient, 'care_type', None) == 'SHORT_TERM'
+        ):
+            if not ShortTermServiceNote.objects.filter(booking=visit.booking).exists():
+                return Response(
+                    {
+                        'error': 'service_note_required',
+                        'code': 'service_note_required',
+                        'detail': 'Cannot end a short-term service visit as completed without at least one Service Note (unless an administrator overrides).',
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         location_denied = bool(request.data.get('location_denied', False))
         denial_reason = request.data.get('denial_reason', '')

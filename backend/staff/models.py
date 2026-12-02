@@ -27,6 +27,7 @@ class StaffRole(models.TextChoices):
     ADMIN = 'admin', 'Admin'
     ACCOUNTANT = 'accountant', 'Accountant'
     CRM_EXECUTIVE = 'crm_executive', 'CRM Executive'
+    PHARMACY = 'pharmacy', 'Pharmacy'
     LAB_TECH = 'lab_tech', 'Lab Technician'
     DELIVERY_RIDER = 'delivery_rider', 'Delivery Staff / Rider'
 
@@ -303,6 +304,18 @@ class RosterAssignment(models.Model):
     transport_driver_name = models.CharField(max_length=150, blank=True, default='', verbose_name='Shift Transport Driver')
     transport_driver_phone = models.CharField(max_length=50, blank=True, default='', verbose_name='Shift Transport Phone')
     transport_pickup_time = models.CharField(max_length=50, blank=True, default='', verbose_name='Shift Pickup Time')
+    transport_needed = models.BooleanField(default=False, verbose_name='Transportation Needed')
+    transport_mode = models.CharField(
+        max_length=20,
+        choices=[
+            ('none', 'No Transport Needed'),
+            ('company_daily', 'By Company Daily'),
+            ('by_patient', 'By Patient'),
+        ],
+        default='none',
+        verbose_name='Transportation Mode',
+    )
+    transport_notes = models.CharField(max_length=255, blank=True, default='', verbose_name='Transportation Notes')
 
     # Revision & publishing tracking
     revision = models.IntegerField(default=1)

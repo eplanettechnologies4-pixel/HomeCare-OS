@@ -21,9 +21,36 @@ const savedRole = typeof window !== 'undefined'
 export const CLINICIAN_OR_FAMILY_ROLES = new Set([
   'nurse', 'doctor', 'physiotherapist', 'physio',
   'speech_therapist', 'speech', 'psychotherapist', 'psychologist',
-  'dietician', 'nutritionist', 'patient_family'
+  'dietician', 'nutritionist', 'patient_family', 'pharmacy'
 ]);
 export const isClinicianOrFamily = (role) => CLINICIAN_OR_FAMILY_ROLES.has(String(role || '').trim().toLowerCase());
+
+async function fetchAllPaginated(initialPath) {
+  const collected = [];
+  let nextPath = initialPath;
+  let guard = 0;
+  while (nextPath && guard < 20) {
+    guard += 1;
+    const res = await apiFetch(nextPath);
+    if (!res.ok) break;
+    const data = await res.json();
+    if (Array.isArray(data)) {
+      return data;
+    }
+    const items = data.results || [];
+    collected.push(...items);
+    if (!data.next) break;
+    try {
+      const parsed = new URL(data.next, 'http://localhost');
+      const apiIdx = parsed.pathname.indexOf('/api/');
+      const relPath = apiIdx >= 0 ? parsed.pathname.slice(apiIdx + 4) : parsed.pathname;
+      nextPath = `${relPath}${parsed.search || ''}`;
+    } catch {
+      break;
+    }
+  }
+  return collected;
+}
 
 const useStore = create((set, get) => ({
   // ── Authentication State ──────────────────────────────────────────────────
@@ -72,6 +99,9 @@ const useStore = create((set, get) => ({
         localStorage.removeItem('selectedPatient');
         if (user.role) {
           try { localStorage.setItem('currentRole', user.role); } catch (e) { }
+          if (user.role === 'pharmacy') {
+            try { localStorage.setItem('activePage', 'pharmacy-daily-report'); } catch (e) { }
+          }
         }
         set({
           isAuthenticated: true,
@@ -79,6 +109,7 @@ const useStore = create((set, get) => ({
           userToken: data.access,
           refreshToken: data.refresh,
           currentRole: user.role || 'nurse',
+          activePage: user.role === 'pharmacy' ? 'pharmacy-daily-report' : 'overview',
           selectedPatient: null,
           failedLoginAttempts: 0,
           isLockedOut: false,
@@ -135,13 +166,35 @@ const useStore = create((set, get) => ({
     }
   },
 
-  // ── Active Page ──────────────────────────────────────────────────────────
+  // ── Active Page & Navigation Filters ─────────────────────────────────────
   activePage: typeof window !== 'undefined'
     ? ((['public-site', 'public-website', 'verify-staff', 'verify-cert'].includes(localStorage.getItem('activePage')) ? 'overview' : localStorage.getItem('activePage')) || 'overview')
     : 'overview',
   setActivePage: (page) => {
     try { localStorage.setItem('activePage', page); } catch (e) { }
     set({ activePage: page });
+  },
+  patientsTab: 'LONG_TERM',
+  setPatientsTab: (patientsTab) => set({ patientsTab }),
+  shortTermPeriod: 'all',
+  setShortTermPeriod: (shortTermPeriod) => set({ shortTermPeriod }),
+  dutyTargetPatientId: null,
+  setDutyTargetPatientId: (dutyTargetPatientId) => set({ dutyTargetPatientId }),
+  equipmentStatusFilter: '',
+  setEquipmentStatusFilter: (equipmentStatusFilter) => set({ equipmentStatusFilter }),
+  labStatusFilter: '',
+  setLabStatusFilter: (labStatusFilter) => set({ labStatusFilter }),
+  navigateWithTarget: (target = {}) => {
+    const page = target.page || 'overview';
+    try { localStorage.setItem('activePage', page); } catch (e) { }
+    set((s) => ({
+      activePage: page,
+      patientsTab: target.patientsTab !== undefined ? target.patientsTab : s.patientsTab,
+      shortTermPeriod: target.shortTermPeriod !== undefined ? target.shortTermPeriod : s.shortTermPeriod,
+      dutyTargetPatientId: target.dutyPatientId !== undefined ? target.dutyPatientId : s.dutyTargetPatientId,
+      equipmentStatusFilter: target.equipmentStatusFilter !== undefined ? target.equipmentStatusFilter : s.equipmentStatusFilter,
+      labStatusFilter: target.labStatusFilter !== undefined ? target.labStatusFilter : s.labStatusFilter,
+    }));
   },
 
   // ── Alerts Feed ──────────────────────────────────────────────────────────
@@ -155,48 +208,55 @@ const useStore = create((set, get) => ({
   setWsConnected: (wsConnected) => set({ wsConnected }),
 
   fetchLiveVisits: async () => {
-    if (isClinicianOrFamily(get().currentRole)) return;
+    if (isClinicianOrFamily(get().currentRole)) return null;
     try {
       const res = await apiFetch('/tracking/live-visits/');
       if (res.ok) {
         const data = await res.json();
         const items = Array.isArray(data) ? data : (data.results || []);
-        set({
-          liveVisits: items.map((lv) => ({
-            id: lv.booking || lv.id,
-            booking: lv.booking || lv.id,
-            staff_id: lv.staff,
-            staff_name: lv.staff_name || 'Staff',
-            staff_role: lv.staff_role || 'Nurse',
-            staff_lat: parseFloat(lv.current_latitude) || null,
-            staff_lng: parseFloat(lv.current_longitude) || null,
-            current_latitude: parseFloat(lv.current_latitude) || null,
-            current_longitude: parseFloat(lv.current_longitude) || null,
-            patient_name: lv.patient_name || 'Patient',
-            patient_lat: lv.patient_lat ? parseFloat(lv.patient_lat) : null,
-            patient_lng: lv.patient_lng ? parseFloat(lv.patient_lng) : null,
-            patient_address: lv.patient_address,
-            service_type_display: 'Home Care',
-            status: lv.booking_status || 'in_progress',
-            status_display: lv.booking_status === 'in_progress' ? 'In Progress' : lv.booking_status === 'en_route' ? 'En Route' : 'Assigned',
-            scheduled_time: lv.scheduled_time || new Date().toISOString(),
-            eta_minutes: lv.eta_minutes,
-            assigned_staff: { id: lv.staff, full_name: lv.staff_name, role_display: lv.staff_role },
-            last_ping_at: lv.last_ping_at || lv.last_update,
-            last_update: lv.last_update,
-            is_stale: Boolean(lv.is_stale),
-            speed: lv.speed != null ? parseFloat(lv.speed) : null,
-            heading: lv.heading != null ? parseFloat(lv.heading) : null,
-            accuracy_meters: lv.accuracy_meters != null ? parseFloat(lv.accuracy_meters) : null,
-            battery_level: lv.battery_level != null ? parseInt(lv.battery_level, 10) : null,
-          })),
-        });
+        const mapped = items.map((lv) => ({
+          id: lv.booking || lv.id,
+          booking: lv.booking || lv.id,
+          staff_id: lv.staff,
+          staff_name: lv.staff_name || 'Staff',
+          staff_role: lv.staff_role || 'Nurse',
+          staff_lat: parseFloat(lv.current_latitude) || null,
+          staff_lng: parseFloat(lv.current_longitude) || null,
+          current_latitude: parseFloat(lv.current_latitude) || null,
+          current_longitude: parseFloat(lv.current_longitude) || null,
+          patient_name: lv.patient_name || 'Patient',
+          patient_initials: lv.patient_initials || '',
+          patient_lat: lv.patient_lat ? parseFloat(lv.patient_lat) : null,
+          patient_lng: lv.patient_lng ? parseFloat(lv.patient_lng) : null,
+          patient_address: lv.patient_address,
+          care_type: lv.care_type || '',
+          care_type_display: lv.care_type_display || '',
+          service_type: lv.service_type || '',
+          service_type_display: lv.service_type_display || 'Home Care',
+          actual_start_time: lv.actual_start_time || null,
+          status: lv.booking_status || 'in_progress',
+          status_display: lv.booking_status === 'in_progress' ? 'In Progress' : lv.booking_status === 'en_route' ? 'En Route' : 'Assigned',
+          scheduled_time: lv.scheduled_time || new Date().toISOString(),
+          eta_minutes: lv.eta_minutes,
+          assigned_staff: { id: lv.staff, full_name: lv.staff_name, role_display: lv.staff_role },
+          last_ping_at: lv.last_ping_at || lv.last_update,
+          last_update: lv.last_update,
+          is_stale: Boolean(lv.is_stale),
+          speed: lv.speed != null ? parseFloat(lv.speed) : null,
+          heading: lv.heading != null ? parseFloat(lv.heading) : null,
+          accuracy_meters: lv.accuracy_meters != null ? parseFloat(lv.accuracy_meters) : null,
+          battery_level: lv.battery_level != null ? parseInt(lv.battery_level, 10) : null,
+        }));
+        set({ liveVisits: mapped });
+        return mapped;
       } else {
         set({ liveVisits: [] });
+        return null;
       }
     } catch (err) {
       console.warn('[Store] fetchLiveVisits error:', err);
       set({ liveVisits: [] });
+      return null;
     }
   },
 
@@ -367,19 +427,15 @@ const useStore = create((set, get) => ({
   fetchBookings: async () => {
     if (isClinicianOrFamily(get().currentRole)) return get().bookings;
     try {
-      const res = await apiFetch('/bookings/');
-      if (res.ok) {
-        const data = await res.json();
-        const items = Array.isArray(data) ? data : (data.results || []);
-        const formatted = items.map((b) => ({
-          ...b,
-          patient_name: b.patient_name || (b.patient ? `${b.patient.first_name || ''} ${b.patient.last_name || ''}`.trim() : 'Unknown Patient'),
-          patient_mr: b.patient_mr || b.patient?.mr_number || 'MR-N/A',
-          staff_name: b.assigned_staff_name || (b.assigned_staff ? `${b.assigned_staff.first_name || ''} ${b.assigned_staff.last_name || ''}`.trim() : null),
-        }));
-        set({ bookings: formatted });
-        return formatted;
-      }
+      const items = await fetchAllPaginated('/bookings/');
+      const formatted = items.map((b) => ({
+        ...b,
+        patient_name: b.patient_name || (b.patient ? `${b.patient.first_name || ''} ${b.patient.last_name || ''}`.trim() : 'Unknown Patient'),
+        patient_mr: b.patient_mr || b.patient?.mr_number || 'MR-N/A',
+        staff_name: b.assigned_staff_name || (b.assigned_staff ? `${b.assigned_staff.first_name || ''} ${b.assigned_staff.last_name || ''}`.trim() : null),
+      }));
+      set({ bookings: formatted });
+      return formatted;
     } catch (err) {
       console.warn('[Store] fetchBookings error:', err);
     }
@@ -1023,13 +1079,9 @@ const useStore = create((set, get) => ({
         return [];
       }
       try {
-        const res = await apiFetch('/staff-portal/patients/');
-        if (res.ok) {
-          const data = await res.json();
-          const items = Array.isArray(data) ? data : (data.results || []);
-          set({ patients: items });
-          return items;
-        }
+        const items = await fetchAllPaginated('/staff-portal/patients/');
+        set({ patients: items });
+        return items;
       } catch (err) {
         console.warn('[Store] fetchPatients clinician error:', err);
       }
@@ -1037,13 +1089,9 @@ const useStore = create((set, get) => ({
       return [];
     }
     try {
-      const res = await apiFetch('/patients/');
-      if (res.ok) {
-        const data = await res.json();
-        const items = Array.isArray(data) ? data : (data.results || []);
-        set({ patients: items });
-        return items;
-      }
+      const items = await fetchAllPaginated('/patients/');
+      set({ patients: items });
+      return items;
     } catch (err) {
       console.warn('[Store] fetchPatients error:', err);
     }
@@ -1114,6 +1162,27 @@ const useStore = create((set, get) => ({
       selectedPatient: s.selectedPatient?.id === id ? null : s.selectedPatient,
     }));
     return { success: true };
+  },
+  convertPatientToLongTerm: async (patientId) => {
+    try {
+      const res = await apiFetch(`/patients/${patientId}/convert-to-long-term/`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { success: false, error: data.detail || data.error || 'Failed to admit patient as long term.' };
+      }
+      await Promise.all([get().fetchPatients(), get().fetchBookings()]);
+      set((s) => ({
+        selectedPatient: s.selectedPatient?.id === patientId
+          ? { ...s.selectedPatient, care_type: 'LONG_TERM' }
+          : s.selectedPatient,
+      }));
+      return { success: true, data };
+    } catch (err) {
+      return { success: false, error: err?.message || 'Network error while converting patient.' };
+    }
   },
 
   // ── Load All Active Data ──────────────────────────────────────────────────

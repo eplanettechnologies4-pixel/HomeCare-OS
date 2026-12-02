@@ -17,14 +17,21 @@ from django.contrib.auth.models import User
 from patients.models import Patient
 from crm.models import Lead, LeadStage
 from notifications.views import create_notification
-from .models import Booking, ServiceCatalogItem
+from .models import Booking, ServiceCatalogItem, ShortTermServiceNote, CareType, BookingStatus
 from .serializers import (
     BookingListSerializer,
     BookingDetailSerializer,
     ServiceCatalogItemSerializer,
     PublicServiceCatalogItemSerializer,
+    ShortTermServiceNoteSerializer,
 )
 from .filters import BookingFilter
+from rest_framework.views import APIView
+from django.shortcuts import get_object_or_404
+from django.db.models import Count
+from accounts.models import AuditLog
+from homecareOS.permissions import get_user_role
+from patients.scoping import staff_booking_q, get_clinical_records_map_for_patients
 
 
 def is_valid_file_signature(file_obj):
@@ -250,6 +257,41 @@ class BookingViewSet(viewsets.ModelViewSet):
         if self.action in ['list']:
             return BookingListSerializer
         return BookingDetailSerializer
+
+    def _enrich_booking_context(self, items):
+        ctx = self.get_serializer_context()
+        if not items:
+            return ctx
+        patient_ids = [b.patient_id for b in items if b.patient_id]
+        booking_ids = [b.id for b in items if b.id]
+        ctx['clinical_records_map'] = get_clinical_records_map_for_patients(patient_ids)
+        notes_counts = (
+            ShortTermServiceNote.objects.filter(booking_id__in=booking_ids)
+            .values('booking_id')
+            .annotate(cnt=Count('id'))
+        )
+        ctx['service_notes_count_map'] = {row['booking_id']: row['cnt'] for row in notes_counts}
+        from staff_portal.models import NurseVisit
+        visit_map = {}
+        for nv in NurseVisit.objects.filter(booking_id__in=booking_ids).order_by('booking_id', '-checkin_time'):
+            if nv.booking_id not in visit_map:
+                visit_map[nv.booking_id] = {
+                    'checkin_time': nv.checkin_time.isoformat() if nv.checkin_time else None,
+                    'checkout_time': nv.checkout_time.isoformat() if nv.checkout_time else None,
+                    'checkin_verified': bool(nv.checkin_verified),
+                }
+        ctx['visit_info_map'] = visit_map
+        return ctx
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.filter_queryset(self.get_queryset())
+        page = self.paginate_queryset(queryset)
+        items = list(page) if page is not None else list(queryset)
+        ctx = self._enrich_booking_context(items)
+        serializer = self.get_serializer(items, many=True, context=ctx)
+        if page is not None:
+            return self.get_paginated_response(serializer.data)
+        return Response(serializer.data)
 
     def get_permissions(self):
         if self.action in ['public_booking']:
@@ -1069,3 +1111,140 @@ class BookingViewSet(viewsets.ModelViewSet):
             "patient_id": patient.id,
             "booking_id": booking.id,
         }, status=status.HTTP_201_CREATED)
+
+
+def _can_access_service_notes(user, booking):
+    """
+    Permissions for ShortTermServiceNote create & list:
+    - super_admin, admin, care_manager, branch_manager -> allowed
+    - assigned staff on that booking (via staff_booking_q, non-trainee) -> allowed
+    - every other role -> False (403)
+    """
+    if not user or not user.is_authenticated:
+        return False
+    role = get_user_role(user)
+    if user.is_superuser or role in ('super_admin', 'admin', 'care_manager', 'branch_manager'):
+        return True
+    staff = getattr(user, 'staffmember', None)
+    if not staff or getattr(staff, 'lifecycle_stage', None) == 'trainee':
+        return False
+    return Booking.objects.filter(pk=booking.pk).filter(staff_booking_q(staff)).exists()
+
+
+class BookingServiceNotesView(APIView):
+    """
+    GET  /api/bookings/<pk>/service-notes/  — list append-only service notes for booking
+    POST /api/bookings/<pk>/service-notes/  — create new note (or correction with corrects)
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        booking = get_object_or_404(Booking, pk=pk)
+        if not _can_access_service_notes(request.user, booking):
+            return Response(
+                {'detail': 'You do not have permission to access service notes for this booking.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        notes = booking.service_notes.select_related('performed_by', 'corrects', 'booking').order_by('-performed_at', '-created_at')
+        return Response(ShortTermServiceNoteSerializer(notes, many=True).data)
+
+    def post(self, request, pk):
+        booking = get_object_or_404(Booking, pk=pk)
+        if not _can_access_service_notes(request.user, booking):
+            return Response(
+                {'detail': 'You do not have permission to add service notes to this booking.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        serializer = ShortTermServiceNoteSerializer(data=request.data, context={'booking': booking})
+        serializer.is_valid(raise_exception=True)
+        note = serializer.save(booking=booking, performed_by=request.user)
+
+        actor_name = request.user.get_full_name() or request.user.username
+        corr_info = f" (corrects #{note.corrects_id})" if note.corrects_id else ""
+        AuditLog.objects.create(
+            actor=request.user,
+            actor_name=actor_name,
+            action='Short-Term Service Note Created',
+            target_user=f"Booking {booking.reference_code or booking.id} / Patient {booking.patient.mr_number}",
+            details=f"Service note #{note.id}{corr_info} created for booking #{booking.id}",
+            ip_address=request.META.get('REMOTE_ADDR') if hasattr(request, 'META') else None,
+            timestamp=timezone.now(),
+        )
+        return Response(ShortTermServiceNoteSerializer(note).data, status=status.HTTP_201_CREATED)
+
+
+class BookingServiceNoteDetailBlockedView(APIView):
+    """Append-only enforcement: edits and physical deletions are permanently blocked (405)."""
+    permission_classes = [IsAuthenticated]
+
+    def _blocked(self, request, pk, note_id):
+        booking = get_object_or_404(Booking, pk=pk)
+        if not _can_access_service_notes(request.user, booking):
+            return Response({'detail': 'Forbidden.'}, status=status.HTTP_403_FORBIDDEN)
+        return Response(
+            {'detail': 'Short-term service notes are append-only and cannot be edited or deleted. Create a correction note with corrects instead.'},
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
+        )
+
+    def put(self, request, pk, note_id):
+        return self._blocked(request, pk, note_id)
+
+    def patch(self, request, pk, note_id):
+        return self._blocked(request, pk, note_id)
+
+    def delete(self, request, pk, note_id):
+        return self._blocked(request, pk, note_id)
+
+
+class BookingAdminCompleteOverrideView(APIView):
+    """
+    POST /api/bookings/<pk>/admin-complete-override/
+    Admin/Super Admin/Care Manager audited override to mark a short-term service booking
+    completed (and close any open NurseVisit/LiveVisit) without a service note.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, pk):
+        role = get_user_role(request.user)
+        if not (request.user.is_superuser or role in ('super_admin', 'admin', 'care_manager')):
+            return Response(
+                {'detail': 'Admin, Super Admin, or Care Manager privileges required to override visit completion.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        booking = get_object_or_404(Booking, pk=pk)
+        reason = (request.data.get('reason') or '').strip()
+        if not reason:
+            return Response({'detail': 'An override reason is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        now = timezone.now()
+        from staff_portal.models import NurseVisit
+        from tracking.models import LiveVisit
+        from bookings.services import transition_booking_to_completed
+
+        open_visits = NurseVisit.objects.filter(booking=booking, is_ended=False).select_related('nurse')
+        for v in open_visits:
+            v.checkout_time = now
+            v.is_ended = True
+            v.no_care_actions_reason = f"Admin override: {reason}"
+            v.save(update_fields=['checkout_time', 'is_ended', 'no_care_actions_reason'])
+            if v.nurse_id:
+                v.nurse.status = 'available'
+                v.nurse.save(update_fields=['status'])
+
+        LiveVisit.objects.filter(booking=booking).delete()
+        transition_booking_to_completed(booking, now)
+
+        actor_name = request.user.get_full_name() or request.user.username
+        AuditLog.objects.create(
+            actor=request.user,
+            actor_name=actor_name,
+            action='Short-Term Visit Completed by Admin Override',
+            target_user=f"Booking {booking.reference_code or booking.id}",
+            details=f"Booking #{booking.id} completed via admin override ({role}): {reason[:200]}",
+            ip_address=request.META.get('REMOTE_ADDR') if hasattr(request, 'META') else None,
+            timestamp=now,
+        )
+
+        return Response(BookingDetailSerializer(booking, context={'request': request}).data, status=status.HTTP_200_OK)
+

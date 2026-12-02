@@ -16,6 +16,7 @@ from rest_framework_simplejwt.tokens import AccessToken
 
 from accounts.models import AuditLog
 from patients.models import Patient
+from patients.scoping import enforce_long_term_patient_file_write
 from .access import (
     DOCUMENT_LINK_MAX_AGE_SECONDS,
     check_document_read_access,
@@ -98,6 +99,8 @@ class DocumentViewSet(viewsets.ModelViewSet):
             owner_type = 'general'
         patient = self._resolve_patient_from_request(request) if owner_type == 'patient' else None
         check_document_write_access(request.user, owner_type, patient=patient)
+        if owner_type == 'patient':
+            enforce_long_term_patient_file_write(patient)
         return super().create(request, *args, **kwargs)
 
     def update(self, request, *args, **kwargs):
@@ -108,6 +111,10 @@ class DocumentViewSet(viewsets.ModelViewSet):
         patient = self._resolve_patient_from_request(request, fallback=instance.patient)
         check_document_write_access(request.user, instance.owner_type, patient=instance.patient)
         check_document_write_access(request.user, owner_type, patient=patient)
+        if instance.owner_type == 'patient':
+            enforce_long_term_patient_file_write(instance.patient)
+        if owner_type == 'patient':
+            enforce_long_term_patient_file_write(patient)
         return super().update(request, *args, **kwargs)
 
     def _archive_document(self, request, doc):

@@ -45,7 +45,7 @@ export default function Topbar({ pageTitle, pageSubtitle }) {
       {currentUser?.role === 'super_admin' && <RoleSelector />}
 
       {/* Search Bar with Leading Magnifier */}
-      <div className="search-input-wrap" style={{ flex: '0 1 260px' }}>
+      <div className="search-input-wrap topbar-search" style={{ flex: '0 1 260px', minWidth: 0 }}>
         <Search size={16} />
         <input
           type="search"
@@ -167,12 +167,16 @@ export default function Topbar({ pageTitle, pageSubtitle }) {
               justifyContent: 'center',
             }}
           >
-            {currentUser
-              ? currentUser.full_name.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase()
-              : 'AD'}
+            {(currentUser?.full_name || currentUser?.username || 'AD')
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((n) => n[0])
+              .join('')
+              .slice(0, 2)
+              .toUpperCase() || 'AD'}
           </div>
           <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text)' }}>
-            {currentUser ? currentUser.full_name.split(' ')[0] : 'Admin'}
+            {(currentUser?.full_name || currentUser?.username || 'Admin').split(/\s+/)[0] || 'Admin'}
           </span>
           <ChevronDown size={14} style={{ color: 'var(--muted)' }} />
         </button>

@@ -7,6 +7,7 @@ import { GEOFENCE_EVENTS } from '../data/mockData';
 import { format, formatDistanceToNow } from 'date-fns';
 import MiniMap from '../components/MiniMap';
 import StaffProfilePanel from '../components/StaffProfilePanel';
+import { getServiceCategoryLabel, isLongTermVisit } from '../utils/adminOverviewHelpers';
 
 // ── Visit Status Pipeline ────────────────────────────────────────────────────
 const STATUS_PIPELINE = ['assigned', 'en_route', 'in_progress', 'completed'];
@@ -167,6 +168,12 @@ function VisitCard({ visit, onClose }) {
           <span style={{ fontWeight: 600, fontSize: '0.875rem' }}>{visit.patient_name}</span>
         </div>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+          <span style={{ fontSize: '0.8rem', color: 'var(--status-grey)' }}>Service Type</span>
+          <span className={`badge ${isLongTermVisit(visit) ? 'badge-teal' : 'badge-amber'}`} style={{ fontSize: '0.7rem' }}>
+            {getServiceCategoryLabel(visit)}
+          </span>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
           <span style={{ fontSize: '0.8rem', color: 'var(--status-grey)' }}>Status</span>
           <span className={`badge badge-${isStale ? 'grey' : visit.status === 'in_progress' ? 'green' : visit.status === 'en_route' ? 'amber' : 'grey'}`} style={{ fontSize: '0.7rem' }}>
             {isStale ? 'Signal lost' : visit.status_display}
@@ -252,7 +259,12 @@ function LiveVisitRow({ visit, isSelected, onClick }) {
             </span>
           )}
         </div>
-        <div style={{ fontSize: '0.78rem', color: 'var(--status-grey)' }}>{visit.patient_name}</div>
+        <div style={{ fontSize: '0.78rem', color: 'var(--status-grey)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <span>{visit.patient_name}</span>
+          <span style={{ fontSize: '0.66rem', fontWeight: 600, padding: '1px 6px', borderRadius: 4, border: '1px solid #d1d5db', color: '#374151', background: '#f9fafb' }}>
+            {getServiceCategoryLabel(visit)}
+          </span>
+        </div>
         <div style={{ fontSize: '0.72rem', color: isStale ? '#dc2626' : 'var(--status-grey)', marginTop: 2, display: 'flex', gap: 8 }}>
           <span>Last seen: {lastSeenText}</span>
           {visit.battery_level !== undefined && visit.battery_level !== null && (
@@ -526,7 +538,12 @@ export default function LiveTracking() {
                             </span>
                           )}
                         </div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--status-grey)' }}>→ {v.patient_name}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--status-grey)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                          <span>→ {v.patient_name}</span>
+                          <span style={{ fontSize: '0.65rem', fontWeight: 600, padding: '1px 5px', borderRadius: 4, border: '1px solid #d1d5db', color: '#374151', background: '#f9fafb' }}>
+                            {getServiceCategoryLabel(v)}
+                          </span>
+                        </div>
                       </div>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
                         <span className={`badge badge-${isStale ? 'grey' : v.status==='in_progress'?'green':v.status==='en_route'?'amber':'grey'}`} style={{ fontSize: '0.67rem' }}>

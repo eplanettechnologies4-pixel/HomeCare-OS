@@ -138,7 +138,7 @@ export default function VitalsRecordFormB({ patient, isReadOnly = false }) {
               FORM B — FREQUENT VITAL SIGNS RECORD
             </span>
             <h3 style={{ fontFamily: 'var(--font-heading)', margin: '4px 0 0', color: 'var(--teal-800)', fontSize: '1.25rem' }}>
-              South East Hospital Clinical Monitoring Sheet
+              eHealth Hospital at Home Clinical Monitoring Sheet
             </h3>
           </div>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
@@ -358,7 +358,7 @@ export default function VitalsRecordFormB({ patient, isReadOnly = false }) {
             <div className="modal-header">
               <div>
                 <h3 className="modal-title">Form B — Add Frequent Vitals Reading</h3>
-                <p className="modal-subtitle">Document South East Hospital vital signs and fluid intake/output</p>
+                <p className="modal-subtitle">Document eHealth Hospital at Home vital signs and fluid intake/output</p>
               </div>
               <button type="button" className="modal-close-btn" onClick={() => setShowAddModal(false)} aria-label="Close">✕</button>
             </div>

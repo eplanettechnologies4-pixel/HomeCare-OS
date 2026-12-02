@@ -10,6 +10,7 @@ import useStore from '../store/useStore';
 import apiFetch from '../services/api';
 import StaffOverviewHeader from '../components/StaffOverviewHeader';
 import SmartRosterSection from '../components/SmartRosterSection';
+import ShortTermServiceCard from '../components/ShortTermServiceCard';
 import NurseDrawer from '../components/NurseDrawer';
 import { Modal, Input, Textarea, Button, Badge } from '../components/ui';
 import { getTierChipConfig } from '../utils/rosterHelpers';
@@ -592,6 +593,45 @@ export default function NurseHome() {
             LEFT COLUMN: My Patients (Cards) + Shift Handover Section
             ══════════════════════════════════════════════════════════════════════ */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {/* ── Short-Term Services Section (No Patient File / Vitals / MAR) ── */}
+          {Array.isArray(data?.short_term_services) && data.short_term_services.length > 0 && (
+            <section
+              className="card"
+              style={{
+                background: '#FFFFFF',
+                borderRadius: 20,
+                border: '1px solid #DDD6FE',
+                borderTop: '4px solid #6D28D9',
+                boxShadow: '0 4px 20px rgba(109,40,217,0.06)',
+                padding: 20,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 14,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <div>
+                  <h2 style={{ fontSize: '16px', fontWeight: 700, color: '#1E1B4B', margin: 0 }}>
+                    Short-Term Services ({data.short_term_services.length})
+                  </h2>
+                  <div style={{ fontSize: '12px', color: '#6B7280' }}>
+                    One-off procedures & visits • Record Service Notes (Patient File disabled)
+                  </div>
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {data.short_term_services.map((svc) => (
+                  <ShortTermServiceCard
+                    key={svc.booking_id}
+                    service={svc}
+                    allowVisitFlow
+                    onUpdated={() => fetchDashboardData(true)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* ── "My Patients" Section ── */}
           <section
             className="card"

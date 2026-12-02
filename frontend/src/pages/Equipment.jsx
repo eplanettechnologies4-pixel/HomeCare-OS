@@ -7,13 +7,22 @@ import useStore from '../store/useStore';
 import apiFetch from '../services/api';
 
 export default function Equipment() {
+  const equipmentStatusFilter = useStore((s) => s.equipmentStatusFilter);
+  const setEquipmentStatusFilter = useStore((s) => s.setEquipmentStatusFilter);
+
   const [activeTab, setActiveTab] = useState('rentals'); // 'rentals' | 'fleet'
   const [rentals, setRentals] = useState([]);
   const [catalog, setCatalog] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState(equipmentStatusFilter || '');
   const [lowUnitsOnly, setLowUnitsOnly] = useState(false);
+
+  useEffect(() => {
+    if (equipmentStatusFilter !== undefined) {
+      setStatusFilter(equipmentStatusFilter);
+    }
+  }, [equipmentStatusFilter]);
 
   // Modals
   const [showNewRental, setShowNewRental] = useState(false);
@@ -89,7 +98,11 @@ export default function Equipment() {
         (r.patient_name || '').toLowerCase().includes(search.toLowerCase()) ||
         (r.equipment_name || '').toLowerCase().includes(search.toLowerCase()) ||
         `EQ-${r.id}`.toLowerCase().includes(search.toLowerCase());
-      const matchStatus = !statusFilter || r.status === statusFilter;
+      const matchStatus =
+        !statusFilter ||
+        (statusFilter === 'currently_rented'
+          ? ['delivered', 'active', 'pickup_pending'].includes(r.status)
+          : r.status === statusFilter);
       return matchSearch && matchStatus;
     });
   }, [rentals, search, statusFilter]);
@@ -328,11 +341,15 @@ export default function Equipment() {
         {activeTab === 'rentals' ? (
           <select
             className="form-select"
-            style={{ width: 170 }}
+            style={{ width: 190 }}
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setEquipmentStatusFilter(e.target.value);
+            }}
           >
             <option value="">All Statuses</option>
+            <option value="currently_rented">Currently Rented (Out)</option>
             <option value="requested">Requested</option>
             <option value="active">Active (Deployed)</option>
             <option value="pickup_pending">Pickup Pending</option>

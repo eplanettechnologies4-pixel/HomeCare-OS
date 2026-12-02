@@ -193,18 +193,68 @@ def is_family_user(user):
     return False
 
 
+def is_pharmacy_user(user):
+    """Returns True if the authenticated non-superuser account holds the 'pharmacy' role."""
+    if not user or not user.is_authenticated or user.is_superuser:
+        return False
+    return get_user_role(user) == 'pharmacy'
+
+
+PHARMACY_ALLOWED_URL_NAMES = frozenset({
+    'token_obtain_pair',
+    'token_refresh',
+    'auth-me',
+    'auth-forgot-password',
+    'auth-verify-otp',
+    'auth-reset-password',
+    'health-check',
+    'pharmacy-branch-list',
+    'pharmacy-branch-detail',
+    'pharmacy-daily-report-list',
+    'pharmacy-daily-report-detail',
+})
+
+
+def install_pharmacy_role_guard():
+    """
+    Install a global DRF check_permissions guard so any user with role='pharmacy'
+    receives 403 Forbidden on every API endpoint outside auth, health, and their
+    own Pharmacy / PharmacyDailyReport endpoints.
+    """
+    from rest_framework.exceptions import PermissionDenied
+    from rest_framework.views import APIView
+
+    if getattr(APIView, '_pharmacy_role_guard_installed', False):
+        return
+
+    orig_check_permissions = APIView.check_permissions
+
+    def guarded_check_permissions(self, request):
+        if is_pharmacy_user(getattr(request, 'user', None)):
+            rm = getattr(request, 'resolver_match', None)
+            url_name = getattr(rm, 'url_name', None) if rm else None
+            if url_name not in PHARMACY_ALLOWED_URL_NAMES:
+                raise PermissionDenied(
+                    'Pharmacy accounts are restricted strictly to Pharmacy Daily Reports.'
+                )
+        return orig_check_permissions(self, request)
+
+    APIView.check_permissions = guarded_check_permissions
+    APIView._pharmacy_role_guard_installed = True
+
+
 class DenyNonClinicalRoles(BasePermission):
     """
-    Explicitly denies non-clinical support roles (accountant, crm_executive)
+    Explicitly denies non-clinical support roles (accountant, crm_executive, pharmacy)
     from accessing clinical records, views, or endpoints.
     """
-    message = "Non-clinical roles (accountant, CRM executive) are forbidden from accessing clinical records."
+    message = "Non-clinical roles (accountant, CRM executive, pharmacy) are forbidden from accessing clinical records."
 
     def has_permission(self, request, view):
         if not request.user or not request.user.is_authenticated:
             return False
         role = get_user_role(request.user)
-        if role in ('accountant', 'crm_executive'):
+        if role in ('accountant', 'crm_executive', 'pharmacy'):
             return False
         return True
 
@@ -219,7 +269,11 @@ class IsPatientOrFamilyOwner(BasePermission):
     message = "You do not have permission to access records for this patient."
 
     def has_permission(self, request, view):
-        return bool(request.user and request.user.is_authenticated)
+        if not request.user or not request.user.is_authenticated:
+            return False
+        if is_pharmacy_user(request.user):
+            return False
+        return True
 
     def has_object_permission(self, request, view, obj):
         if not request.user or not request.user.is_authenticated:

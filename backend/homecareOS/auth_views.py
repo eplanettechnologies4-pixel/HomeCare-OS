@@ -61,7 +61,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             profile = getattr(user, 'profile', None)
             if profile and profile.role:
                 role = profile.role
-                platform_allowed = 'both'  # patient portal is accessible on web + mobile
+                platform_allowed = 'web' if role == 'pharmacy' else 'both'
             else:
                 # Also check Patient.portal_user link (set for public-signup family accounts
                 # that may have no UserProfile row yet)
@@ -72,6 +72,11 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                 else:
                     role = 'super_admin' if user.is_superuser else 'admin'
                     platform_allowed = 'web'
+
+        pharmacy_branch = None
+        if role == 'pharmacy':
+            from pharmacy.models import Pharmacy
+            pharmacy_branch = Pharmacy.objects.filter(assigned_user=user, is_active=True).first()
 
         req = self.context.get('request')
         client_platform = None
@@ -107,6 +112,8 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             'employee_id': staff_member.employee_id if staff_member else None,
             'lifecycle_stage': getattr(staff_member, 'lifecycle_stage', None) if staff_member else None,
             'lifecycle_stage_display': staff_member.get_lifecycle_stage_display() if staff_member else None,
+            'pharmacy_id': pharmacy_branch.id if pharmacy_branch else None,
+            'pharmacy_name': pharmacy_branch.name if pharmacy_branch else None,
         }
 
         return data
@@ -197,7 +204,17 @@ class MeView(APIView):
             profile = getattr(user, 'profile', None)
             profile_role = getattr(profile, 'role', None) if profile else None
 
-            if profile_role == 'patient_family' or linked_patient is not None:
+            if profile_role == 'pharmacy':
+                from pharmacy.models import Pharmacy
+                pharmacy_branch = Pharmacy.objects.filter(assigned_user=user, is_active=True).first()
+                payload.update({
+                    'role': 'pharmacy',
+                    'role_display': 'Pharmacy',
+                    'platform_allowed': 'web',
+                    'pharmacy_id': pharmacy_branch.id if pharmacy_branch else None,
+                    'pharmacy_name': pharmacy_branch.name if pharmacy_branch else None,
+                })
+            elif profile_role == 'patient_family' or linked_patient is not None:
                 # Family / patient portal account — mobile access is permitted
                 role = profile_role or 'patient_family'
                 payload.update({

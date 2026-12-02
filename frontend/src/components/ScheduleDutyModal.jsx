@@ -35,6 +35,7 @@ export default function ScheduleDutyModal({
   const [buddyId, setBuddyId] = useState('');
   const [driverId, setDriverId] = useState('');
   const [driverPickupTime, setDriverPickupTime] = useState('');
+  const [careType, setCareType] = useState('LONG_TERM');
   const [isPublished, setIsPublished] = useState(true);
 
   const [loading, setLoading] = useState(false);
@@ -69,6 +70,7 @@ export default function ScheduleDutyModal({
       setBuddyId('');
       setDriverId('');
       setDriverPickupTime('');
+      setCareType('LONG_TERM');
       setError('');
       setSuccessMsg('');
       setSummaryData(null);
@@ -113,6 +115,7 @@ export default function ScheduleDutyModal({
         buddy_staff_id: buddyId ? Number(buddyId) : null,
         driver_id: driverId ? Number(driverId) : null,
         driver_pickup_time: driverPickupTime || null,
+        care_type: careType,
         is_published: isPublished,
       };
 
@@ -409,6 +412,21 @@ export default function ScheduleDutyModal({
                   disabled={!driverId}
                 />
               </div>
+            </div>
+
+            {/* Service Classification */}
+            <div>
+              <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: 'var(--teal-900)', marginBottom: 4 }}>
+                Patient Service Type
+              </label>
+              <select
+                className="form-select"
+                value={careType}
+                onChange={(e) => setCareType(e.target.value)}
+              >
+                <option value="LONG_TERM">Long term (Ongoing / Roster Care)</option>
+                <option value="SHORT_TERM">Short term service (One-off / Procedure)</option>
+              </select>
             </div>
 
             {/* Publish Toggle */}

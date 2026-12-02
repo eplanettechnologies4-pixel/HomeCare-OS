@@ -1,10 +1,11 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   User, Activity, Pill, FileText, FlaskConical, DollarSign, Clock,
   Calendar, Phone, MapPin, Heart, Shield, Edit, Edit3, Trash2, MoreVertical, Download,
-  CheckCircle, ChevronRight, File, Plus, AlertTriangle, UserCheck, RefreshCw
+  CheckCircle, ChevronRight, File, Plus, AlertTriangle, UserCheck, RefreshCw, FolderHeart
 } from 'lucide-react';
 import useStore from '../store/useStore';
+import { apiFetch } from '../services/api';
 import UniversalPrintButton from '../components/UniversalPrintButton';
 import EditPatientModal from '../components/EditPatientModal';
 import PatientSourceBadge from '../components/PatientSourceBadge';
@@ -19,6 +20,23 @@ import MarSheetFormC from '../components/MarSheetFormC';
 import VisitFeedbackTab from '../components/VisitFeedbackTab';
 import ManagerChecklistTab from '../components/ManagerChecklistTab';
 import PrescriptionsTab from '../components/PrescriptionsTab';
+
+function safeInitials(name, fallback = 'PT') {
+  const cleaned = String(name || '').trim();
+  if (!cleaned) return fallback;
+  return cleaned.split(/\s+/).map((n) => n[0]).filter(Boolean).slice(0, 2).join('').toUpperCase() || fallback;
+}
+
+function safeFormatDate(dt, fmt = 'dd MMM yyyy HH:mm') {
+  if (!dt) return '—';
+  try {
+    const parsed = new Date(dt);
+    if (Number.isNaN(parsed.getTime())) return String(dt);
+    return format(parsed, fmt);
+  } catch {
+    return String(dt);
+  }
+}
 
 export default function Patient360() {
   const selectedPatient = useStore((s) => s.selectedPatient);
@@ -44,11 +62,38 @@ export default function Patient360() {
   const [showEditModal, setShowEditModal] = useState(false);
   const [portalResult, setPortalResult]   = useState(null);
   const [portalLoading, setPortalLoading] = useState(false);
+  const [hubData, setHubData]             = useState(null);
+  const [liveVitals, setLiveVitals]       = useState([]);
+
+  useEffect(() => {
+    if (!patient?.id) {
+      setHubData(null);
+      setLiveVitals([]);
+      return;
+    }
+    let cancelled = false;
+    apiFetch(`/patients/${patient.id}/patient-file/`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setHubData(data);
+      })
+      .catch(() => {});
+    apiFetch(`/patients/${patient.id}/vitals/`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) {
+          const items = Array.isArray(data) ? data : (data.results || []);
+          setLiveVitals(items);
+        }
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [patient?.id]);
 
   if (!patient) {
     return (
       <div style={{ padding: 48, textAlign: 'center' }}>
-        <p style={{ color: 'var(--status-grey)', fontSize: '0.95rem' }}>Loading patient profile...</p>
+        <p style={{ color: 'var(--status-grey)', fontSize: '0.95rem' }}>No patient selected.</p>
         <button className="btn btn-primary" onClick={() => setActivePage('patients')} style={{ marginTop: 12 }}>
           Back to Patients List
         </button>
@@ -56,11 +101,16 @@ export default function Patient360() {
     );
   }
 
-  const bookings = allBookings.filter(b => b.patient_name === patient.full_name || b.patient?.id === patient.id);
-  const invoices = allInvoices.filter(i => i.patient_id === patient.id || i.patient_name === patient.full_name);
-  const dailyReports = allDailyReports.filter(r => r.patient_id === patient.id || r.patient_name === patient.full_name);
-  const storeVitals = allStoreVitals.filter(v => v.patient_id === patient.id);
-  const storeMarMeds = allStoreMarMeds.filter(m => m.patient_id === patient.id && !m.is_discontinued);
+  const effPatient = hubData?.patient ? { ...patient, ...hubData.patient } : patient;
+  const pFullName = effPatient.full_name || `${effPatient.first_name || ''} ${effPatient.last_name || ''}`.trim() || 'Patient';
+
+  const bookings = allBookings.filter(b => b.patient_id === effPatient.id || b.patient_name === pFullName || b.patient?.id === effPatient.id);
+  const invoices = allInvoices.filter(i => i.patient_id === effPatient.id || i.patient_name === pFullName);
+  const dailyReports = allDailyReports.filter(r => r.patient_id === effPatient.id || r.patient_name === pFullName);
+  const storeVitals = liveVitals.length > 0 ? liveVitals : allStoreVitals.filter(v => v.patient_id === effPatient.id);
+  const storeMarMeds = allStoreMarMeds.filter(m => m.patient_id === effPatient.id && !m.is_discontinued);
+  const staffOnDuty = hubData?.staff_on_duty || [];
+  const careManagerName = hubData?.care_manager?.name || effPatient.care_manager_name || 'Unassigned';
 
   const canDeletePatient = ['super_admin', 'admin'].includes(currentRole);
   const canEditPatient = ['super_admin', 'admin', 'branch_manager', 'care_manager'].includes(currentRole);
@@ -130,59 +180,71 @@ export default function Patient360() {
     return true;
   });
 
-  const assignedNurse = staff.find(s => s.role === 'nurse') || {
-    full_name: 'Sarah Mitchell',
-    phone: '+92-300-1234567',
+  const assignedNurse = staffOnDuty[0] || staff.find(s => s.role === 'nurse') || {
+    full_name: 'Unassigned',
+    phone: '—',
     role_display: 'Nurse',
-    hire_date: '2022-03-15'
   };
+  const nurseDisplayName = assignedNurse.name || assignedNurse.full_name || 'Unassigned';
 
 
 
   return (
     <div>
-      {/* Back button */}
-      <button
-        className="btn btn-ghost btn-sm"
-        style={{ marginBottom: 12 }}
-        onClick={() => setActivePage('patients')}
-      >
-        ← Back to Patients Directory
-      </button>
+      {/* Back button + Direct Patient File Link */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+        <button
+          className="btn btn-ghost btn-sm"
+          onClick={() => setActivePage('patients')}
+        >
+          ← Back to Patients Directory
+        </button>
+        {effPatient.care_type === 'LONG_TERM' && (
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => {
+              setSelectedPatient(effPatient);
+              setActivePage('patient-file');
+            }}
+            style={{ gap: 6 }}
+          >
+            <FolderHeart size={14} /> Open Full Patient File →
+          </button>
+        )}
+      </div>
 
       {/* ── 360° Patient Header Bar ─────────────────────────────────────── */}
       <div className="card" style={{ padding: 24, marginBottom: 20 }}>
         <div style={{ display: 'flex', gap: 20, alignItems: 'flex-start', flexWrap: 'wrap' }}>
           {/* Avatar */}
           <div className="avatar avatar-lg" style={{ width: 72, height: 72, fontSize: '1.6rem', background: 'var(--teal-700)', color: 'white' }}>
-            {patient.full_name.split(' ').map(n=>n[0]).join('')}
+            {safeInitials(pFullName, 'PT')}
           </div>
 
           {/* Core Info */}
           <div style={{ flex: 1, minWidth: 260 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
               <h1 style={{ fontFamily: 'var(--font-heading)', fontSize: '1.5rem', margin: 0, color: 'var(--teal-800)' }}>
-                {patient.full_name}
+                {pFullName}
               </h1>
               <span className="badge badge-teal" style={{ fontFamily: 'var(--font-mono)' }}>
-                P-000{patient.id} / {patient.mr_number}
+                P-000{effPatient.id} / {effPatient.mr_number || '—'}
               </span>
-              <span className={`badge ${patient.is_active ? 'badge-green' : 'badge-grey'}`}>
-                {patient.is_active ? 'Active Patient' : 'Inactive'}
+              <span className={`badge ${effPatient.is_active ? 'badge-green' : 'badge-grey'}`}>
+                {effPatient.is_active ? 'Active Patient' : 'Inactive'}
               </span>
-              <PatientSourceBadge source={patient.source} />
+              <PatientSourceBadge source={effPatient.source} />
             </div>
 
             <div style={{ display: 'flex', gap: 16, marginTop: 8, fontSize: '0.85rem', color: '#4b5563', flexWrap: 'wrap' }}>
-              <span><strong>Age/Gender:</strong> {patient.age}y ({patient.gender_display})</span>
-              <span><strong>Blood Group:</strong> {patient.blood_type || 'O+'}</span>
-              <span><strong>Care Manager:</strong> {patient.care_manager_name || 'Hina Malik'}</span>
-              <span><strong>Joined:</strong> Jan 2024</span>
+              <span><strong>Age/Gender:</strong> {effPatient.age ?? '—'}y ({effPatient.gender_display || effPatient.gender || '—'})</span>
+              <span><strong>Blood Group:</strong> {effPatient.blood_type || '—'}</span>
+              <span><strong>Care Manager:</strong> {careManagerName}</span>
             </div>
 
             <div style={{ display: 'flex', gap: 16, marginTop: 6, fontSize: '0.82rem', color: 'var(--status-grey)', flexWrap: 'wrap' }}>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Phone size={13} /> {patient.phone}</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><MapPin size={13} /> {patient.address}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><Phone size={13} /> {effPatient.phone || '—'}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><MapPin size={13} /> {effPatient.address || '—'}</span>
             </div>
           </div>
 
@@ -271,29 +333,26 @@ export default function Patient360() {
                 <span>Active Clinical EMR Scope</span>
                 <span className="badge badge-teal">Long-Term Admission / Home Visit EMR</span>
               </div>
-              <div className="info-row"><span className="info-label">Package Type</span><span className="info-value font-semibold">Skilled Nursing Long-Term Care</span></div>
-              <div className="info-row"><span className="info-label">Duration</span><span className="info-value">3 Months (Monthly renewal)</span></div>
-              <div className="info-row"><span className="info-label">Monthly Cost</span><span className="info-value ts" style={{ fontWeight: 700, color: 'var(--teal-700)' }}>PKR 70,000</span></div>
-              <div className="info-row"><span className="info-label">Status</span><span className="info-value">Paid for August 2026</span></div>
+              <div className="info-row"><span className="info-label">Care Classification</span><span className="info-value font-semibold">{effPatient.care_type === 'LONG_TERM' ? 'Permanent / Long-Term Care' : 'Short-Term Service'}</span></div>
+              <div className="info-row"><span className="info-label">Primary Diagnosis</span><span className="info-value">{effPatient.primary_diagnosis || 'Not recorded'}</span></div>
+              <div className="info-row"><span className="info-label">Care Manager</span><span className="info-value">{careManagerName}</span></div>
+              <div className="info-row"><span className="info-label">Active Bookings</span><span className="info-value">{bookings.length}</span></div>
             </div>
 
             {/* Assigned Nurse Card */}
             <div className="card" style={{ padding: 20 }}>
               <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--teal-700)', marginBottom: 12 }}>
-                Assigned Primary Nurse
+                Assigned Roster / Duty Staff
               </div>
               <div style={{ display: 'flex', gap: 14, alignItems: 'center' }}>
                 <div className="avatar avatar-lg" style={{ background: 'var(--teal-700)', color: 'white' }}>
-                  {assignedNurse.full_name.split(' ').map(n=>n[0]).join('')}
+                  {safeInitials(nurseDisplayName, 'ST')}
                 </div>
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: '1rem', color: 'var(--teal-800)' }}>{assignedNurse.full_name}</div>
-                  <div style={{ fontSize: '0.8rem', color: 'var(--status-grey)' }}>{assignedNurse.role_display} · Wound Care Specialist</div>
-                  <div style={{ fontSize: '0.8rem', color: 'var(--teal-700)', marginTop: 4 }}>
-                    <Phone size={12} inline /> {assignedNurse.phone}
-                  </div>
-                  <div style={{ fontSize: '0.75rem', color: 'var(--status-grey)', marginTop: 2 }}>
-                    Assigned since: Jan 2024
+                  <div style={{ fontWeight: 700, fontSize: '1rem', color: 'var(--teal-800)' }}>{nurseDisplayName}</div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--status-grey)' }}>{assignedNurse.role_display || assignedNurse.role || 'Staff'}</div>
+                  <div style={{ fontSize: '0.8rem', color: 'var(--teal-700)', marginTop: 4, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Phone size={12} /> {assignedNurse.phone || '—'}
                   </div>
                 </div>
               </div>
@@ -338,8 +397,8 @@ export default function Patient360() {
               {storeVitals[0] ? (
                 <div style={{ background: 'var(--sage-50)', padding: 12, borderRadius: 8 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6, fontSize: '0.82rem' }}>
-                    <span style={{ fontWeight: 700, color: 'var(--teal-800)' }}>Recorded by {storeVitals[0].recorded_by_name}</span>
-                    <span className="ts">{format(new Date(storeVitals[0].recorded_at), 'dd MMM HH:mm')}</span>
+                    <span style={{ fontWeight: 700, color: 'var(--teal-800)' }}>Recorded by {storeVitals[0].recorded_by_name || 'Staff'}</span>
+                    <span className="ts">{safeFormatDate(storeVitals[0].recorded_at, 'dd MMM HH:mm')}</span>
                   </div>
                   <div style={{ display: 'flex', gap: 14, fontSize: '0.82rem', color: '#1f2937', flexWrap: 'wrap' }}>
                     <span>BP: <strong>{storeVitals[0].blood_pressure_systolic}/{storeVitals[0].blood_pressure_diastolic} mmHg</strong></span>
@@ -394,10 +453,9 @@ export default function Patient360() {
         {activeTab === 'history' && (
           <div className="card" style={{ padding: 20 }}>
             <h3 style={{ fontFamily: 'var(--font-heading)', color: 'var(--teal-700)', margin: '0 0 16px' }}>Medical History & Conditions</h3>
-            <div className="info-row"><span className="info-label">Primary Diagnosis</span><span className="info-value font-semibold">{patient.primary_diagnosis}</span></div>
-            <div className="info-row"><span className="info-label">Secondary Conditions</span><span className="info-value">Hypertension, Chronic Kidney Disease Stage II</span></div>
-            <div className="info-row"><span className="info-label">Allergies</span><span className="info-value" style={{ fontWeight: 600 }}>{getAllergyInfo(patient.allergy_status, patient.allergies).fullLabel}</span></div>
-            <div className="info-row"><span className="info-label">Surgical History</span><span className="info-value">Right Eye Cataract Surgery (2021)</span></div>
+            <div className="info-row"><span className="info-label">Primary Diagnosis</span><span className="info-value font-semibold">{effPatient.primary_diagnosis || 'Not recorded'}</span></div>
+            <div className="info-row"><span className="info-label">Brief History</span><span className="info-value">{hubData?.brief_history || effPatient.brief_history || 'No brief history recorded yet.'}</span></div>
+            <div className="info-row"><span className="info-label">Allergies</span><span className="info-value" style={{ fontWeight: 600 }}>{getAllergyInfo(effPatient.allergy_status, effPatient.allergies).fullLabel}</span></div>
           </div>
         )}
 
@@ -405,11 +463,8 @@ export default function Patient360() {
         {activeTab === 'careplan' && (
           <div className="card" style={{ padding: 20 }}>
             <h3 style={{ fontFamily: 'var(--font-heading)', color: 'var(--teal-700)', margin: '0 0 12px' }}>Active Care Plan</h3>
-            <p style={{ fontSize: '0.88rem', lineHeight: 1.6, color: '#374151' }}>
-              1. Daily sterile wound dressing for diabetic foot ulcer on right plantar aspect.<br/>
-              2. Blood glucose monitoring before breakfast and dinner.<br/>
-              3. Insulin Glargine 20 units SC administration at bedtime.<br/>
-              4. Weekly gait stability & ROM exercise session with physiotherapist.
+            <p style={{ fontSize: '0.88rem', lineHeight: 1.6, color: '#374151', whiteSpace: 'pre-line' }}>
+              {hubData?.care_plan || effPatient.care_plan || 'No care plan recorded yet.'}
             </p>
           </div>
         )}
@@ -424,12 +479,14 @@ export default function Patient360() {
             <table className="data-table">
               <thead><tr><th>Date</th><th>Nurse</th><th>Status</th><th>Notes Summary</th><th>Action</th></tr></thead>
               <tbody>
-                {dailyReports.map(r => (
+                {dailyReports.length === 0 ? (
+                  <tr><td colSpan="5" style={{ textAlign: 'center', padding: 24, color: 'var(--status-grey)' }}>No visit reports recorded yet.</td></tr>
+                ) : dailyReports.map(r => (
                   <tr key={r.id}>
-                    <td className="ts">{format(new Date(r.visit_date), 'dd MMM yyyy HH:mm')}</td>
-                    <td style={{ fontWeight: 600 }}>{r.nurse_name}</td>
-                    <td><span className={`badge ${r.status==='submitted'?'badge-green':'badge-amber'}`}>{r.status}</span></td>
-                    <td style={{ maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.82rem' }}>{r.notes}</td>
+                    <td className="ts">{safeFormatDate(r.visit_date || r.created_at, 'dd MMM yyyy HH:mm')}</td>
+                    <td style={{ fontWeight: 600 }}>{r.nurse_name || '—'}</td>
+                    <td><span className={`badge ${r.status==='submitted'?'badge-green':'badge-amber'}`}>{r.status || 'submitted'}</span></td>
+                    <td style={{ maxWidth: 300, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '0.82rem' }}>{r.notes || '—'}</td>
                     <td><button className="btn btn-ghost btn-sm">View Details</button></td>
                   </tr>
                 ))}
@@ -484,21 +541,24 @@ export default function Patient360() {
         {/* 8. DOCUMENTS TAB */}
         {activeTab === 'documents' && (
           <div className="card" style={{ padding: 20 }}>
-            <h3 style={{ fontFamily: 'var(--font-heading)', color: 'var(--teal-700)', margin: '0 0 16px' }}>Uploaded Visit Photos & Medical Documents</h3>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(160px, 1fr))', gap: 14 }}>
-              {[
-                { name: 'Wound Photo Aug 28', type: 'IMG', size: '1.2 MB' },
-                { name: 'Discharge Summary', type: 'PDF', size: '450 KB' },
-                { name: 'Lab Report - HbA1c', type: 'PDF', size: '320 KB' },
-              ].map((doc, idx) => (
-                <div key={idx} style={{ border: '1px solid var(--sage-200)', borderRadius: 8, padding: 12, textAlign: 'center', background: 'var(--sage-50)' }}>
-                  <File size={28} style={{ color: 'var(--teal-600)', margin: '0 auto 6px' }} />
-                  <div style={{ fontWeight: 600, fontSize: '0.8rem', color: '#1a2e2b' }}>{doc.name}</div>
-                  <div style={{ fontSize: '0.7rem', color: 'var(--status-grey)', marginTop: 2 }}>{doc.size}</div>
-                  <button className="btn btn-ghost btn-sm" style={{ marginTop: 8, width: '100%' }}><Download size={11} /> Download</button>
-                </div>
-              ))}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+              <h3 style={{ fontFamily: 'var(--font-heading)', color: 'var(--teal-700)', margin: 0 }}>Uploaded Visit Photos & Medical Documents</h3>
+              {effPatient.care_type === 'LONG_TERM' && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setSelectedPatient(effPatient);
+                    setActivePage('patient-file');
+                  }}
+                >
+                  View All Clinical Documents in Patient File →
+                </button>
+              )}
             </div>
+            <p style={{ color: 'var(--status-grey)', fontSize: '0.85rem', margin: 0 }}>
+              Open the Patient File hub to view, upload, and download signed clinical documents and medical records.
+            </p>
           </div>
         )}
 

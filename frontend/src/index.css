@@ -129,6 +129,7 @@ html, body {
   line-height: 1.5;
   background-color: var(--bg);
   color: var(--text);
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -195,6 +196,7 @@ h4 {
   min-height: 100vh;
   width: 100%;
   max-width: 100%;
+  overflow-x: clip;
   background-color: var(--bg);
 }
 
@@ -241,7 +243,7 @@ h4 {
 }
 
 .topbar {
-  height: var(--topbar-h);
+  min-height: var(--topbar-h);
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -253,6 +255,8 @@ h4 {
   z-index: 40;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03);
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   box-sizing: border-box;
 }
 
@@ -260,6 +264,8 @@ h4 {
   flex: 1 1 auto;
   width: 100%;
   max-width: 100%;
+  min-width: 0;
+  overflow-x: clip;
   box-sizing: border-box;
   padding: 24px;
 }
@@ -596,6 +602,43 @@ h4 {
   }
   #sidebar-toggle {
     display: inline-flex !important;
+  }
+}
+
+@media (max-width: 1024px) {
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 8px 16px;
+    gap: 10px;
+  }
+  .topbar-search {
+    flex: 1 1 180px !important;
+    min-width: 0 !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .page-content {
+    padding: 14px;
+  }
+  .topbar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .topbar .page-title {
+    font-size: 18px !important;
+  }
+  .topbar-search {
+    display: none !important;
+  }
+  .topbar-role-selector {
+    max-width: 165px;
+    padding: 0 8px !important;
+    gap: 4px !important;
+  }
+  .topbar-role-label {
+    display: none;
   }
 }
 

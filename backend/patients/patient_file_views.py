@@ -36,8 +36,9 @@ from .scoping import (
     is_treating_doctor_for_patient,
     is_care_manager_for_patient,
     can_view_psychotherapy_note,
+    enforce_long_term_patient_file_write,
 )
-from bookings.models import Booking, BookingStatus
+from bookings.models import Booking, BookingStatus, ShortTermServiceNote
 from staff.models import StaffMember, RosterAssignment
 from lab.models import LabOrder, LabOrderStatus, LabReport
 from forms_builder.models import FormSubmission, FormTemplate
@@ -352,11 +353,40 @@ class PatientFileView(APIView):
         if len(loc_str) > 60:
             loc_str = loc_str[:57] + '...'
 
+        # ── 10b. Earlier short-term service notes (preserved read-only) ──────
+        earlier_notes_qs = (
+            ShortTermServiceNote.objects.filter(booking__patient=patient)
+            .select_related('booking', 'performed_by', 'corrects')
+            .order_by('-performed_at', '-created_at')
+        )
+        earlier_services = []
+        for sn in earlier_notes_qs:
+            perf_name = sn.performed_by.get_full_name() or sn.performed_by.username if sn.performed_by else 'Staff'
+            earlier_services.append({
+                'id': sn.id,
+                'booking_id': sn.booking_id,
+                'booking_reference': sn.booking.reference_code or f'BK-{sn.booking_id}',
+                'service_type': sn.booking.service_type,
+                'service_type_display': sn.booking.get_service_type_display() if hasattr(sn.booking, 'get_service_type_display') else sn.booking.service_type,
+                'requested_item': sn.booking.requested_item or '',
+                'service_given': sn.service_given,
+                'item_or_medicine': sn.item_or_medicine,
+                'dose': sn.dose,
+                'site_or_remarks': sn.site_or_remarks,
+                'performed_by_id': sn.performed_by_id,
+                'performed_by_name': perf_name,
+                'performed_at': sn.performed_at.isoformat() if sn.performed_at else None,
+                'corrects_id': sn.corrects_id,
+                'created_at': sn.created_at.isoformat() if sn.created_at else None,
+            })
+
         return Response({
             'patient': {
                 'id': patient.id,
                 'mr_number': patient.mr_number,
                 'patient_code': patient.patient_code or f"PT-{patient.id}",
+                'care_type': patient.care_type,
+                'care_type_display': patient.get_care_type_display() if hasattr(patient, 'get_care_type_display') else patient.care_type,
                 'full_name': patient.full_name,
                 'first_name': patient.first_name,
                 'last_name': patient.last_name,
@@ -386,6 +416,7 @@ class PatientFileView(APIView):
             'active_complaint': active_complaint,
             'active_complaint_history': complaint_history,
             'upcoming_items': scheduled_items,
+            'earlier_services': earlier_services,
             'permissions': {
                 'can_edit_history_care': can_edit_history_care,
                 'can_manage_complaints': can_manage_complaints,
@@ -446,6 +477,7 @@ class PatientHistoryCarePlanUpdateView(APIView):
 
     def post(self, request, pk):
         patient = _resolve_patient_with_scoping(request.user, pk)
+        enforce_long_term_patient_file_write(patient)
         user = request.user
         role = get_user_role(user)
 
@@ -555,6 +587,7 @@ class PatientActiveComplaintView(APIView):
 
     def post(self, request, pk):
         patient = _resolve_patient_with_scoping(request.user, pk)
+        enforce_long_term_patient_file_write(patient)
         user = request.user
         role = get_user_role(user)
 
@@ -631,6 +664,7 @@ class PatientScheduledItemView(APIView):
 
     def post(self, request, pk):
         patient = _resolve_patient_with_scoping(request.user, pk)
+        enforce_long_term_patient_file_write(patient)
         user = request.user
         role = get_user_role(user)
 
@@ -662,6 +696,7 @@ class PatientScheduledItemView(APIView):
         if staff and getattr(staff, 'lifecycle_stage', None) == 'trainee':
             raise PermissionDenied("Staff members in Trainee stage cannot complete scheduled items.")
         patient = _resolve_patient_with_scoping(request.user, pk)
+        enforce_long_term_patient_file_write(patient)
         user = request.user
         role = get_user_role(user)
 
@@ -1543,6 +1578,7 @@ class PatientPhotoView(APIView):
 
     def post(self, request, pk):
         patient = _resolve_patient_with_scoping(request.user, pk)
+        enforce_long_term_patient_file_write(patient)
         user = request.user
         role = get_user_role(user)
 
@@ -1595,6 +1631,7 @@ class PatientRecordAddendumView(APIView):
 
     def post(self, request, pk, record_type=None, record_id=None):
         patient = _resolve_patient_with_scoping(request.user, pk)
+        enforce_long_term_patient_file_write(patient)
         user = request.user
         role = get_user_role(user)
 

@@ -63,7 +63,7 @@ export default function NursesNotesFormA({ patient, isReadOnly = false }) {
               FORM A — CLINICAL NURSES NOTES
             </span>
             <h3 style={{ fontFamily: 'var(--font-heading)', margin: '4px 0 0', color: 'var(--teal-800)', fontSize: '1.25rem' }}>
-              South East Hospital / HomeCare OS Digital Record
+              eHealth Hospital at Home / Digital Record
             </h3>
           </div>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>

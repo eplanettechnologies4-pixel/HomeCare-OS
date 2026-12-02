@@ -1,14 +1,20 @@
-import React, { useState, useEffect } from 'react';
-import { Search, X, AlertCircle, CheckCircle, TrendingUp, Pill, Activity, FileText, FlaskConical, DollarSign, Clock, Plus, Eye, Edit3, Trash2, Shield, RefreshCw, Copy, KeyRound, UserCheck, Calendar } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Search, X, AlertCircle, CheckCircle, TrendingUp, Pill, Activity, FileText, FlaskConical, DollarSign, Clock, Plus, Eye, Edit3, Trash2, Shield, RefreshCw, Copy, KeyRound, UserCheck, Calendar, UserPlus } from 'lucide-react';
 import useStore from '../store/useStore';
 import AddPatientModal from '../components/AddPatientModal';
 import EditPatientModal from '../components/EditPatientModal';
 import ScheduleDutyModal from '../components/ScheduleDutyModal';
+import ShortTermServiceDetailModal from '../components/ShortTermServiceDetailModal';
 import PatientSourceBadge from '../components/PatientSourceBadge';
 import PermanentPatientModal from '../components/PermanentPatientModal';
 import UniversalPrintButton from '../components/UniversalPrintButton';
 import { format, formatDistanceToNow } from 'date-fns';
 import { getAllergyInfo } from '../utils/allergyHelpers';
+import {
+  filterPatientsByCareTab,
+  filterShortTermServiceRows,
+  getCareTabCounts,
+} from '../utils/adminOverviewHelpers';
 
 export default function Patients() {
   const patients           = useStore((s) => s.patients);
@@ -17,16 +23,26 @@ export default function Patients() {
   const fetchBookings      = useStore((s) => s.fetchBookings);
   const setSelectedPatient = useStore((s) => s.setSelectedPatient);
   const deletePatient      = useStore((s) => s.deletePatient);
-  const setActivePage     = useStore((s) => s.setActivePage);
-  const currentRole       = useStore((s) => s.currentRole);
+  const setActivePage      = useStore((s) => s.setActivePage);
+  const navigateWithTarget = useStore((s) => s.navigateWithTarget);
+  const currentRole        = useStore((s) => s.currentRole);
+  const patientsTab        = useStore((s) => s.patientsTab);
+  const setPatientsTab     = useStore((s) => s.setPatientsTab);
+  const shortTermPeriod    = useStore((s) => s.shortTermPeriod);
+  const setShortTermPeriod = useStore((s) => s.setShortTermPeriod);
+  const convertPatientToLongTerm = useStore((s) => s.convertPatientToLongTerm);
   const resetPatientPortalPassword = useStore((s) => s.resetPatientPortalPassword);
   const createPatientPortalUser    = useStore((s) => s.createPatientPortalUser);
 
   const [selected, setSelected]             = useState(null);
   const [editingPatient, setEditingPatient] = useState(null);
-  const [dutyPatient, setDutyPatient] = useState(null);
+  const [dutyPatient, setDutyPatient]       = useState(null);
   const [search, setSearch]                 = useState('');
+  const [statusFilter, setStatusFilter]     = useState('all');
   const [showAddModal, setShowAddModal]     = useState(false);
+  const [selectedServiceBooking, setSelectedServiceBooking] = useState(null);
+  const [admitTarget, setAdmitTarget]       = useState(null); // { patientId, patientName }
+  const [admitting, setAdmitting]           = useState(false);
   const [portalResetResult, setPortalResetResult] = useState(null); // { patientName, username, password }
   const [portalCreating, setPortalCreating] = useState(null); // patientId being created
   const [portalResetting, setPortalResetting] = useState(null); // patientId being reset
@@ -75,7 +91,7 @@ export default function Patients() {
 
   const handlePatientClick = (p) => {
     setSelectedPatient(p);
-    setActivePage('patient-360');
+    setActivePage(p?.care_type === 'LONG_TERM' ? 'patient-file' : 'patient-360');
   };
 
   const handleDeletePatient = (p, e) => {
@@ -85,35 +101,167 @@ export default function Patients() {
     }
   };
 
-  const filtered = patients.filter(p => {
-    if (!search) return true;
-    const q = search.toLowerCase();
-    return (p.full_name || '').toLowerCase().includes(q) ||
-           (p.mr_number || '').toLowerCase().includes(q) ||
-           (p.primary_diagnosis || '').toLowerCase().includes(q);
-  });
+  const canConvertLongTerm = ['super_admin', 'admin'].includes(currentRole);
+
+  const handleConfirmRowAdmit = async () => {
+    if (!admitTarget?.patientId) return;
+    setAdmitting(true);
+    const res = await convertPatientToLongTerm(admitTarget.patientId);
+    setAdmitting(false);
+    setAdmitTarget(null);
+    if (!res.success) {
+      alert(res.error || 'Failed to admit patient as long term.');
+    }
+  };
+
+  const careCounts = useMemo(
+    () => getCareTabCounts(patients, bookings),
+    [patients, bookings]
+  );
+
+  const isShortTermTab = patientsTab === 'SHORT_TERM';
+
+  const filteredLongTerm = useMemo(
+    () => filterPatientsByCareTab(patients, 'LONG_TERM', search),
+    [patients, search]
+  );
+
+  const filteredShortTerm = useMemo(
+    () => filterShortTermServiceRows(bookings, {
+      period: shortTermPeriod || 'all',
+      status: statusFilter,
+      search,
+    }),
+    [bookings, shortTermPeriod, statusFilter, search]
+  );
+
+  const periodOptions = [
+    { key: 'today', label: 'Today' },
+    { key: '7d', label: '7 Days' },
+    { key: '30d', label: '30 Days' },
+    { key: 'all', label: 'All Time' },
+  ];
 
   return (
     <div>
       <div className="section-header">
         <div>
-          <h1 className="page-title">Patients (EMR)</h1>
-          <p className="page-subtitle">{filtered.length} patients · {patients.filter(p=>p.is_active).length} active</p>
+          <h1 className="page-title">Patients</h1>
+          <p className="page-subtitle">
+            {isShortTermTab
+              ? `${filteredShortTerm.length} short-term service${filteredShortTerm.length === 1 ? '' : 's'} shown (${careCounts.shortTerm} total)`
+              : `${filteredLongTerm.length} long-term admitted patient${filteredLongTerm.length === 1 ? '' : 's'}`}
+          </p>
         </div>
         {canAddPatient && (
           <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
-            <Plus size={16} /> Add Patient (A)
+            <Plus size={16} /> {isShortTermTab ? 'Add Short-Term Service' : 'Add Long-Term Patient'}
           </button>
         )}
       </div>
 
-      <div className="filter-bar">
-        <div className="search-input-wrap" style={{ flex: '0 1 260px' }}>
-          <Search size={13} />
-          <input className="form-input search-input" placeholder="Search name, MR#, diagnosis…" value={search} onChange={e=>setSearch(e.target.value)} style={{ fontSize: '0.85rem' }} />
-        </div>
+      {/* Care-type Tabs */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
+        {[
+          { key: 'LONG_TERM', label: 'Long Term', count: careCounts.longTerm },
+          { key: 'SHORT_TERM', label: 'Short Term', count: careCounts.shortTerm },
+        ].map((t) => {
+          const active = (patientsTab || 'LONG_TERM') === t.key;
+          return (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => setPatientsTab(t.key)}
+              style={{
+                padding: '8px 14px',
+                borderRadius: 10,
+                border: active ? '1.5px solid #6D28D9' : '1px solid #CBD5E1',
+                background: active ? '#F5F3FF' : '#FFFFFF',
+                color: active ? '#4C1D95' : '#475569',
+                fontWeight: active ? 700 : 600,
+                fontSize: '0.86rem',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 8,
+              }}
+            >
+              <span>{t.label}</span>
+              <span style={{
+                padding: '1px 8px',
+                borderRadius: 999,
+                fontSize: '0.74rem',
+                fontWeight: 700,
+                background: active ? '#6D28D9' : '#E2E8F0',
+                color: active ? '#FFFFFF' : '#334155',
+              }}>
+                {t.count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
+      <div className="filter-bar" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="search-input-wrap" style={{ flex: '1 1 240px', maxWidth: 320 }}>
+          <Search size={13} />
+          <input
+            className="form-input search-input"
+            placeholder={isShortTermTab ? 'Search patient, MR#, service, phone…' : 'Search name, MR#, diagnosis…'}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            style={{ fontSize: '0.85rem' }}
+          />
+        </div>
+
+        {isShortTermTab && (
+          <>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {periodOptions.map((opt) => {
+                const active = (shortTermPeriod || 'all') === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setShortTermPeriod(opt.key)}
+                    style={{
+                      padding: '6px 11px',
+                      borderRadius: 8,
+                      border: active ? '1.5px solid #6D28D9' : '1px solid #CBD5E1',
+                      background: active ? '#6D28D9' : '#FFFFFF',
+                      color: active ? '#FFFFFF' : '#475569',
+                      fontSize: '0.78rem',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <select
+              className="form-select"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              style={{ width: 'auto', minWidth: 145, fontSize: '0.82rem' }}
+              aria-label="Filter short-term services by status"
+            >
+              <option value="all">All Statuses</option>
+              <option value="pending">Pending</option>
+              <option value="assigned">Assigned</option>
+              <option value="en_route">En Route</option>
+              <option value="in_progress">In Progress</option>
+              <option value="completed">Completed</option>
+              <option value="cancelled">Cancelled</option>
+              <option value="late">Late</option>
+              <option value="no_show">No Show</option>
+            </select>
+          </>
+        )}
+      </div>
+
+      {!isShortTermTab ? (
       <div className="card">
         <div className="data-table-wrap">
           <table className="data-table">
@@ -131,22 +279,22 @@ export default function Patients() {
               </tr>
             </thead>
             <tbody>
-              {filtered.length === 0 ? (
+              {filteredLongTerm.length === 0 ? (
                 <tr>
-                  <td colSpan="8" style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--status-grey)' }}>
+                  <td colSpan="9" style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--status-grey)' }}>
                     <div style={{ fontWeight: 600, fontSize: '1rem', color: 'var(--teal-800)', marginBottom: 6 }}>
-                      No Patients Found
+                      No Long-Term Patients Found
                     </div>
                     <p style={{ fontSize: '0.85rem', margin: 0 }}>
                       {search
-                        ? 'No patients match your search criteria.'
-                        : 'No patients have been registered in the system yet. Click "Add Patient" above to create an EMR profile.'}
+                        ? 'No admitted long-term patients match your search criteria.'
+                        : 'No long-term admitted patients registered yet. Click "Add Long-Term Patient" above.'}
                     </p>
                   </td>
                 </tr>
               ) : (
-                filtered.map(p => {
-                  const pBookings = bookings.filter(b => b.patient_name === p.full_name);
+                filteredLongTerm.map(p => {
+                  const pBookings = bookings.filter(b => (b.patient_id || b.patient?.id) === p.id || b.patient_name === p.full_name);
                   return (
                     <tr key={p.id}>
                       <td className="ts">{p.mr_number}</td>
@@ -231,11 +379,11 @@ export default function Patients() {
                           {canEditPatient && (
                             <button
                               className="btn btn-ghost btn-sm"
-                              title="Schedule Duty for Patient"
-                              onClick={() => setDutyPatient(p)}
+                              title="Assign Staff Duty & Transport"
+                              onClick={() => navigateWithTarget({ page: 'staff-duties', dutyPatientId: p.id })}
                               style={{ padding: '4px 8px', fontSize: '0.75rem', gap: 4, color: '#0f766e', borderColor: '#ccfbf1' }}
                             >
-                              <Calendar size={13} /> Schedule Duty
+                              <Calendar size={13} /> Assign Duty
                             </button>
                           )}
                           {canEditPatient && (
@@ -269,10 +417,172 @@ export default function Patients() {
           </table>
         </div>
       </div>
+      ) : (
+      <div className="card">
+        <div className="data-table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Booking #</th>
+                <th>Patient</th>
+                <th>Service</th>
+                <th>Scheduled (PKT)</th>
+                <th>Assigned Staff</th>
+                <th>Notes</th>
+                <th>Status</th>
+                <th style={{ textAlign: 'center' }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredShortTerm.length === 0 ? (
+                <tr>
+                  <td colSpan="8" style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--status-grey)' }}>
+                    <div style={{ fontWeight: 600, fontSize: '1rem', color: 'var(--teal-800)', marginBottom: 6 }}>
+                      No Short-Term Services Found
+                    </div>
+                    <p style={{ fontSize: '0.85rem', margin: 0 }}>
+                      {search || statusFilter !== 'all' || (shortTermPeriod && shortTermPeriod !== 'all')
+                        ? 'No short-term service bookings match the active filters.'
+                        : 'No short-term services recorded yet. Click "Add Short-Term Service" above to book one.'}
+                    </p>
+                  </td>
+                </tr>
+              ) : (
+                filteredShortTerm.map((b) => {
+                  const patientId = b.patient_id || b.patient?.id || b.patient;
+                  const alreadyLongTerm = b.patient_care_type === 'LONG_TERM';
+                  let schedLabel = '—';
+                  if (b.scheduled_time) {
+                    try {
+                      schedLabel = new Date(b.scheduled_time).toLocaleString('en-GB', {
+                        timeZone: 'Asia/Karachi',
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                    } catch {
+                      schedLabel = String(b.scheduled_time);
+                    }
+                  }
+                  return (
+                    <tr
+                      key={b.id}
+                      onClick={() => setSelectedServiceBooking(b)}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      <td className="ts">#{b.id}</td>
+                      <td>
+                        <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span>{b.patient_name || 'Patient'}</span>
+                          {b.patient_has_clinical_records && (
+                            <span className="badge badge-amber" style={{ fontSize: '0.66rem' }}>
+                              Has earlier clinical records
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: '0.74rem', color: 'var(--status-grey)' }}>
+                          {b.patient_mr || 'MR-N/A'}{b.patient_phone ? ` · ${b.patient_phone}` : ''}
+                        </div>
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 600, fontSize: '0.84rem' }}>{b.service_type_display || b.service_type}</div>
+                        <div style={{ fontSize: '0.75rem', color: 'var(--status-grey)' }}>{b.requested_item || '—'}</div>
+                      </td>
+                      <td className="ts" style={{ fontSize: '0.82rem' }}>{schedLabel}</td>
+                      <td style={{ fontSize: '0.84rem' }}>{b.staff_name || b.assigned_staff_name || 'Unassigned'}</td>
+                      <td>
+                        <span className="badge badge-teal" style={{ fontSize: '0.72rem' }}>
+                          {b.service_notes_count || 0} note{(b.service_notes_count || 0) === 1 ? '' : 's'}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`badge ${STATUS_BADGE_MAP[b.status] || 'badge-grey'}`} style={{ fontSize: '0.7rem' }}>
+                          {b.status_display || b.status}
+                        </span>
+                      </td>
+                      <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+                        <div style={{ display: 'flex', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setSelectedServiceBooking(b)}
+                            style={{ padding: '4px 9px', fontSize: '0.74rem', gap: 4, color: 'var(--primary)' }}
+                          >
+                            <Eye size={13} /> Details
+                          </button>
+                          {canConvertLongTerm && !alreadyLongTerm && patientId && (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => setAdmitTarget({ patientId, patientName: b.patient_name || 'this patient' })}
+                              style={{ padding: '4px 9px', fontSize: '0.74rem', gap: 4 }}
+                            >
+                              <UserPlus size={13} /> Admit as long term
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      )}
 
       {selected && <PatientDetail patient={selected} bookings={bookings} onClose={() => setSelected(null)} />}
-      {showAddModal && <AddPatientModal onClose={() => setShowAddModal(false)} />}
+      {showAddModal && (
+        <AddPatientModal
+          initialCareType={patientsTab || 'LONG_TERM'}
+          onClose={() => setShowAddModal(false)}
+        />
+      )}
       {editingPatient && <EditPatientModal patient={editingPatient} onClose={() => setEditingPatient(null)} />}
+      {selectedServiceBooking && (
+        <ShortTermServiceDetailModal
+          booking={bookings.find((item) => item.id === selectedServiceBooking.id) || selectedServiceBooking}
+          onClose={() => setSelectedServiceBooking(null)}
+          onUpdated={() => { fetchBookings(); fetchPatients(); }}
+        />
+      )}
+      {admitTarget && (
+        <div>
+          <div className="drawer-backdrop" onClick={() => !admitting && setAdmitTarget(null)} />
+          <div style={{
+            position: 'fixed',
+            top: '50%',
+            left: '50%',
+            transform: 'translate(-50%, -50%)',
+            zIndex: 1002,
+            background: '#FFFFFF',
+            borderRadius: 16,
+            padding: 24,
+            width: 440,
+            maxWidth: '92vw',
+            boxShadow: '0 24px 60px rgba(15, 23, 42, 0.25)',
+            border: '1px solid #DDD6FE',
+          }}>
+            <h3 style={{ margin: '0 0 8px 0', fontSize: '1.05rem', color: '#4C1D95' }}>
+              Admit {admitTarget.patientName} as Long-Term Patient?
+            </h3>
+            <p style={{ margin: '0 0 16px 0', fontSize: '0.86rem', color: '#475569', lineHeight: 1.5 }}>
+              This patient will move to Long Term care and appear in the Patient File directory. All existing bookings and short-term service notes will be preserved under “Earlier services”.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAdmitTarget(null)} disabled={admitting}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleConfirmRowAdmit} disabled={admitting}>
+                {admitting ? 'Admitting...' : 'Confirm Admit as Long Term'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <ScheduleDutyModal
         isOpen={Boolean(dutyPatient)}
         initialPatientId={dutyPatient?.id}

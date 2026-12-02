@@ -318,6 +318,9 @@ class RosterGridView(APIView):
                         'transport_driver_name': assign.transport_driver_name,
                         'transport_driver_phone': assign.transport_driver_phone,
                         'transport_pickup_time': assign.transport_pickup_time,
+                        'transport_needed': assign.transport_needed,
+                        'transport_mode': assign.transport_mode,
+                        'transport_notes': assign.transport_notes,
                         'patients_count': assign.patients.count(),
                         'is_shift_only': (not assign.is_off and assign.patients.count() == 0),
                     }
@@ -1104,6 +1107,7 @@ class ScheduleDutyView(APIView):
         is_published = bool(request.data.get('is_published', True))
         repeat_days = request.data.get('repeat_days') or request.data.get('recurring_days')
         repeat_until = request.data.get('repeat_until') or request.data.get('recurrence_end_date')
+        care_type = request.data.get('care_type') or request.data.get('service_category')
 
         try:
             result = schedule_staff_duty(
@@ -1117,9 +1121,13 @@ class ScheduleDutyView(APIView):
                 buddy_staff=buddy,
                 driver=driver,
                 driver_pickup_time=request.data.get('driver_pickup_time'),
+                transport_needed=request.data.get('transport_needed'),
+                transport_mode=request.data.get('transport_mode'),
+                transport_notes=request.data.get('transport_notes', ''),
                 is_published=is_published,
                 repeat_days=repeat_days,
                 repeat_until=repeat_until,
+                care_type=care_type,
                 notes=request.data.get('notes', ''),
                 check_permissions=False,
             )
@@ -1157,6 +1165,10 @@ class ScheduleDutyView(APIView):
                 'phone': driver.phone,
                 'pickup_time': assignment.driver_pickup_time.strftime('%H:%M') if assignment.driver_pickup_time else None,
             } if driver else None,
+            'transport_needed': assignment.transport_needed,
+            'transport_mode': assignment.transport_mode,
+            'transport_mode_display': assignment.get_transport_mode_display(),
+            'transport_notes': assignment.transport_notes,
             'patients': [
                 {
                     'id': p.id,
@@ -1167,6 +1179,8 @@ class ScheduleDutyView(APIView):
                 } for p in patients_list
             ],
             'booking_ids': [b.id for b in result['bookings']],
+            'care_type': result['bookings'][0].care_type if result['bookings'] else (care_type or 'LONG_TERM'),
+            'care_type_display': result['bookings'][0].get_care_type_display() if result['bookings'] else 'Long term',
             'duty_pin_id': result['duty_pin'].id if result.get('duty_pin') else None,
             'is_published': is_published,
             'shift_hours': result['shift_hours'],
@@ -1176,5 +1190,186 @@ class ScheduleDutyView(APIView):
             'message': f"Duty scheduled for {nurse.full_name}. Appears in: My Roster, My Patients, Patient File, Start Visit.",
         }
         return Response(resp_data, status=status.HTTP_201_CREATED)
+
+
+class PatientDutySummaryView(APIView):
+    """
+    GET /api/staff/roster/patient-summary/<pk>/
+    Returns auto-populated patient metadata, upcoming/recent RosterAssignments,
+    and active/recent Bookings for the unified Staff Duties tab.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, pk):
+        if not _can_schedule_duty(request.user):
+            return Response(
+                {'detail': 'You do not have permission to view staff duty summaries.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from patients.models import Patient
+        from patients.serializers import PatientListSerializer
+        from bookings.models import Booking
+        from bookings.serializers import BookingListSerializer
+
+        patient = Patient.objects.select_related('assigned_care_manager', 'portal_user').filter(pk=pk).first()
+        if not patient:
+            return Response({'detail': 'Patient not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        today_pk = timezone.now().astimezone(_get_karachi_tz()).date()
+        assignments = list(
+            RosterAssignment.objects.filter(
+                patients=patient,
+                date__gte=today_pk,
+                is_off=False,
+            )
+            .select_related('staff', 'supervisor', 'buddy_staff', 'driver')
+            .order_by('date', 'start_time')[:40]
+        )
+        bookings = list(
+            Booking.objects.filter(patient=patient)
+            .select_related('patient', 'assigned_staff', 'supervisor', 'buddy_staff', 'driver')
+            .order_by('-scheduled_time', '-id')[:20]
+        )
+
+        return Response({
+            'patient': PatientListSerializer(patient, context={'request': request}).data,
+            'upcoming_assignments': [
+                {
+                    'id': a.id,
+                    'date': a.date.isoformat(),
+                    'shift_name': a.shift_name,
+                    'start_time': a.start_time.strftime('%H:%M') if a.start_time else '',
+                    'end_time': a.end_time.strftime('%H:%M') if a.end_time else '',
+                    'staff_id': a.staff_id,
+                    'staff_name': a.staff.full_name if a.staff else '',
+                    'staff_role': a.staff.get_role_display() if a.staff else '',
+                    'supervisor_name': a.supervisor.full_name if a.supervisor else '',
+                    'buddy_name': a.buddy_staff.full_name if a.buddy_staff else '',
+                    'driver_id': a.driver_id,
+                    'transport_needed': a.transport_needed,
+                    'transport_mode': a.transport_mode,
+                    'transport_mode_display': a.get_transport_mode_display(),
+                    'transport_driver_name': a.transport_driver_name,
+                    'transport_pickup_time': a.transport_pickup_time,
+                    'transport_notes': a.transport_notes,
+                    'is_published': a.is_published,
+                }
+                for a in assignments
+            ],
+            'bookings': BookingListSerializer(bookings, many=True, context={'request': request}).data,
+        })
+
+
+class PatientDutyAssignView(APIView):
+    """
+    POST /api/staff/roster/assign-patient-duty/
+    One-stop patient-first assignment endpoint for Step 2 (Staff Duties):
+    - Updates Patient Care Manager when provided
+    - LONG_TERM: schedules Single, Weekly, or Monthly roster duties + booking link + DutyPIN
+    - SHORT_TERM: assigns single-shift service booking without roster/Patient File clutter
+    - Persists Transport Mode ('none' | 'company_daily' | 'by_patient'), driver, pickup & notes
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        if not _can_schedule_duty(request.user):
+            return Response(
+                {'detail': 'You do not have permission to assign staff duties.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from patients.models import Patient
+        from patients.serializers import PatientListSerializer
+        from bookings.models import Booking
+        from bookings.serializers import BookingListSerializer
+        from .duty_service import assign_patient_duty
+        from rest_framework.exceptions import PermissionDenied, ValidationError
+
+        patient_id = request.data.get('patient_id')
+        if not patient_id:
+            return Response({'error': 'patient_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        patient = Patient.objects.filter(pk=patient_id).first()
+        if not patient:
+            return Response({'error': 'Patient not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        staff_id = request.data.get('staff_id') or request.data.get('nurse_id')
+        staff = StaffMember.objects.filter(pk=staff_id).first() if staff_id else None
+        if staff_id and not staff:
+            return Response({'error': 'Selected staff member not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        has_cm_key = 'care_manager_id' in request.data
+        cm_id = request.data.get('care_manager_id')
+        care_manager = StaffMember.objects.filter(pk=cm_id).first() if cm_id else None
+
+        supervisor_id = request.data.get('supervisor_id')
+        supervisor = StaffMember.objects.filter(pk=supervisor_id).first() if supervisor_id else None
+
+        buddy_id = request.data.get('buddy_staff_id') or request.data.get('buddy_id')
+        buddy = StaffMember.objects.filter(pk=buddy_id).first() if buddy_id else None
+
+        driver_id = request.data.get('driver_id')
+        driver = StaffMember.objects.filter(pk=driver_id).first() if driver_id else None
+
+        booking_id = request.data.get('booking_id')
+        target_booking = Booking.objects.filter(pk=booking_id, patient=patient).first() if booking_id else None
+
+        try:
+            result = assign_patient_duty(
+                actor=request.user,
+                patient=patient,
+                staff=staff,
+                care_manager=care_manager,
+                update_care_manager=has_cm_key,
+                care_type=request.data.get('care_type'),
+                schedule_scope=request.data.get('schedule_scope', 'single'),
+                date=request.data.get('date'),
+                start_time=request.data.get('start_time', '08:00'),
+                end_time=request.data.get('end_time', '16:00'),
+                repeat_days=request.data.get('repeat_days'),
+                repeat_until=request.data.get('repeat_until'),
+                weeks=request.data.get('weeks', 1),
+                supervisor=supervisor,
+                buddy_staff=buddy,
+                driver=driver,
+                driver_pickup_time=request.data.get('driver_pickup_time'),
+                transport_needed=request.data.get('transport_needed'),
+                transport_mode=request.data.get('transport_mode'),
+                transport_notes=request.data.get('transport_notes', ''),
+                target_booking=target_booking,
+                service_type=request.data.get('service_type'),
+                requested_item=request.data.get('requested_item', ''),
+                shift_duration=request.data.get('shift_duration', ''),
+                amount=request.data.get('amount'),
+                payment_method=request.data.get('payment_method', 'cash_on_delivery'),
+                notes=request.data.get('notes', ''),
+                is_published=bool(request.data.get('is_published', True)),
+            )
+        except PermissionDenied as e:
+            return Response({'detail': str(e)}, status=status.HTTP_403_FORBIDDEN)
+        except ValidationError as e:
+            detail = e.detail if isinstance(e.detail, dict) else {'error': str(e.detail[0] if isinstance(e.detail, list) else e.detail)}
+            return Response(detail, status=status.HTTP_400_BAD_REQUEST)
+
+        patient.refresh_from_db()
+        return Response({
+            'care_type': result['care_type'],
+            'schedule_scope': result['schedule_scope'],
+            'assignments_count': len(result['assignments']),
+            'assignment_ids': [a.id for a in result['assignments']],
+            'booking_ids': [b.id for b in result['bookings']],
+            'bookings': BookingListSerializer(result['bookings'], many=True, context={'request': request}).data,
+            'patient': PatientListSerializer(patient, context={'request': request}).data,
+            'duty_pin_id': result['duty_pin'].id if result.get('duty_pin') else None,
+            'transport_needed': result['transport_needed'],
+            'transport_mode': result['transport_mode'],
+            'warning': result['warning'],
+            'message': (
+                f"Updated {len(result['assignments'])} roster shift(s) for {patient.full_name}."
+                if result['care_type'] == 'LONG_TERM'
+                else f"Assigned short-term service shift for {patient.full_name}."
+            ),
+        }, status=status.HTTP_201_CREATED)
+
 
 

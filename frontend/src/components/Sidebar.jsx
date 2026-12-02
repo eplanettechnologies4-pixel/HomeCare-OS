@@ -2,13 +2,14 @@ import React, { useState, useEffect, useMemo, useRef, memo } from 'react';
 import useStore from '../store/useStore';
 import { ROLE_CONFIG } from '../data/mockData';
 import { isClinicianRole, getClinicianConfig } from '../config/clinicianRoleConfig';
+import { getCareTabCounts } from '../utils/adminOverviewHelpers';
 import {
   LayoutDashboard, Calendar, MapPin, Users, UserCog,
   Heart, Receipt, DollarSign, BarChart2, X,
   Activity, Kanban, PieChart, Shield, GraduationCap,
   Pill, Truck, FlaskConical, FileText, LogOut,
   Star, AlertCircle, PhoneCall, CalendarDays, Clock, UserMinus, ShieldCheck,
-  ChevronLeft, ChevronRight, FolderHeart, Pin, PinOff
+  ChevronLeft, ChevronRight, ChevronDown, FolderHeart, Pin, PinOff, UserCheck
 } from 'lucide-react';
 
 const NURSE_NAV_GROUPS = [
@@ -47,12 +48,12 @@ const NAV_GROUPS = [
     title: 'Care',
     items: [
       { id: 'overview',     label: 'Overview',          icon: LayoutDashboard },
-      { id: 'bookings',     label: 'Bookings',          icon: Calendar },
       { id: 'patient-file', label: 'Patient File',      icon: FolderHeart },
       { id: 'patients',     label: 'Patients',          icon: Heart },
-      { id: 'therapy',      label: 'Therapy Services',  icon: Activity },
-      { id: 'pharmacy',     label: 'Pharmacy Orders',   icon: Pill },
-      { id: 'lab-orders',   label: 'Lab Orders',        icon: FlaskConical },
+      { id: 'staff-duties', label: 'Staff Duties',      icon: UserCheck },
+      { id: 'therapy',          label: 'Therapy Services',  icon: Activity },
+      { id: 'pharmacy-reports', label: 'Pharmacy Reports',  icon: Pill },
+      { id: 'lab-orders',       label: 'Lab Orders',        icon: FlaskConical },
       { id: 'equipment',    label: 'Equipment Rentals', icon: Truck },
     ]
   },
@@ -68,10 +69,10 @@ const NAV_GROUPS = [
   {
     title: 'Finance',
     items: [
-      { id: 'billing',   label: 'Billing & Invoices', icon: Receipt },
-      { id: 'accounts',  label: 'Accounts Ledger',    icon: DollarSign },
-      { id: 'reports',   label: 'Reports',            icon: BarChart2 },
-      { id: 'analytics', label: 'Analytics',          icon: PieChart },
+      { id: 'billing',          label: 'Billing & Invoices', icon: Receipt },
+      { id: 'accounts',         label: 'Accounts Ledger',    icon: DollarSign },
+      { id: 'reports',          label: 'Reports',            icon: BarChart2 },
+      { id: 'analytics',        label: 'Analytics',          icon: PieChart },
     ]
   },
   {
@@ -108,15 +109,22 @@ function Sidebar() {
   });
 
   const [isHovered, setIsHovered] = useState(false);
+  const [patientsMenuOpen, setPatientsMenuOpen] = useState(true);
   const hoverTimerRef = useRef(null);
 
-  const activePage    = useStore((s) => s.activePage);
-  const setActivePage = useStore((s) => s.setActivePage);
-  const sidebarOpen   = useStore((s) => s.sidebarOpen);
-  const toggleSidebar = useStore((s) => s.toggleSidebar);
-  const currentRole   = useStore((s) => s.currentRole);
-  const currentUser   = useStore((s) => s.currentUser);
-  const logout        = useStore((s) => s.logout);
+  const activePage         = useStore((s) => s.activePage);
+  const setActivePage      = useStore((s) => s.setActivePage);
+  const patientsTab        = useStore((s) => s.patientsTab);
+  const navigateWithTarget = useStore((s) => s.navigateWithTarget);
+  const patients           = useStore((s) => s.patients);
+  const bookings           = useStore((s) => s.bookings);
+  const sidebarOpen        = useStore((s) => s.sidebarOpen);
+  const toggleSidebar      = useStore((s) => s.toggleSidebar);
+  const currentRole        = useStore((s) => s.currentRole);
+  const currentUser        = useStore((s) => s.currentUser);
+  const logout             = useStore((s) => s.logout);
+
+  const careCounts = useMemo(() => getCareTabCounts(patients, bookings), [patients, bookings]);
 
   const resolvedRole = currentRole || (typeof window !== 'undefined' ? localStorage.getItem('currentRole') : null) || 'nurse';
   const allowedNav = useMemo(() => {
@@ -141,12 +149,22 @@ function Sidebar() {
     return clinicianConfig.sidebarGroups;
   }, [isTrainee, traineeNavGroups, clinicianConfig]);
   const adminNavGroups = useMemo(() => {
+    if (resolvedRole === 'pharmacy') {
+      return [
+        {
+          title: 'Pharmacy',
+          items: [
+            { id: 'pharmacy-daily-report', label: 'Daily Report', icon: FileText },
+          ],
+        },
+      ];
+    }
     if (isTrainee) return traineeNavGroups;
     return NAV_GROUPS.map((group) => ({
       ...group,
       items: group.items.filter((item) => allowedNav.includes(item.id)),
     })).filter((group) => group.items.length > 0);
-  }, [isTrainee, traineeNavGroups, allowedNav]);
+  }, [resolvedRole, isTrainee, traineeNavGroups, allowedNav]);
 
   // For staff roles, rail is 72px unless pinned. For admin, follows isCollapsed.
   const effectiveCollapsed = isClinician ? !isPinned : isCollapsed;
@@ -232,6 +250,7 @@ function Sidebar() {
                 src="/ehealth-logo.png"
                 alt="eHealth Logo"
                 className="sidebar-logo-img"
+                style={{ objectFit: 'contain' }}
               />
               <div
                 className="sidebar-brand-text"
@@ -418,40 +437,113 @@ function Sidebar() {
                   {group.title}
                 </p>
                 {group.items.map(({ id, label, icon: Icon, live }) => {
-                  const isActive = activePage === id;
+                  const isPatientsGroup = id === 'patients';
+                  const isActive = isPatientsGroup
+                    ? activePage === 'patients' && !patientsMenuOpen
+                    : activePage === id;
                   return (
-                    <button
-                      key={id}
-                      className={`nav-item${isActive ? ' active' : ''}`}
-                      onClick={() => {
-                        setActivePage(id);
-                        if (sidebarOpen) toggleSidebar();
-                      }}
-                      title={label}
-                      aria-label={label}
-                    >
-                      <div className="nav-icon-wrap">
-                        <Icon size={17} className="nav-icon" />
-                        {live && <span className="live-dot-badge" />}
-                      </div>
-                      <span
-                        className="nav-label"
-                        style={{
-                          opacity: isExpanded ? 1 : 0,
-                          maxWidth: isExpanded ? 170 : 0,
-                          overflow: 'hidden',
-                          pointerEvents: isExpanded ? 'auto' : 'none',
-                          transition: 'opacity 150ms ease, max-width 150ms ease',
+                    <React.Fragment key={id}>
+                      <button
+                        className={`nav-item${isActive ? ' active' : ''}`}
+                        onClick={() => {
+                          if (isPatientsGroup) {
+                            setPatientsMenuOpen((o) => !o);
+                            navigateWithTarget({ page: 'patients', patientsTab: patientsTab || 'LONG_TERM' });
+                          } else {
+                            setActivePage(id);
+                          }
+                          if (sidebarOpen) toggleSidebar();
                         }}
+                        title={label}
+                        aria-label={label}
+                        aria-expanded={isPatientsGroup ? patientsMenuOpen : undefined}
                       >
-                        {label}
-                      </span>
-                      {live && (
-                        <span className="nav-live-indicator">
-                          <span className="live-dot" style={{ width: 6, height: 6 }} />
+                        <div className="nav-icon-wrap">
+                          <Icon size={17} className="nav-icon" />
+                          {live && <span className="live-dot-badge" />}
+                        </div>
+                        <span
+                          className="nav-label"
+                          style={{
+                            opacity: isExpanded ? 1 : 0,
+                            maxWidth: isExpanded ? 170 : 0,
+                            overflow: 'hidden',
+                            pointerEvents: isExpanded ? 'auto' : 'none',
+                            transition: 'opacity 150ms ease, max-width 150ms ease',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            flex: 1,
+                            gap: 6,
+                          }}
+                        >
+                          <span>{label}</span>
+                          {isPatientsGroup && (
+                            <ChevronDown
+                              size={13}
+                              style={{
+                                transform: patientsMenuOpen ? 'rotate(0deg)' : 'rotate(-90deg)',
+                                transition: 'transform 150ms ease',
+                                opacity: 0.75,
+                              }}
+                            />
+                          )}
                         </span>
+                        {live && (
+                          <span className="nav-live-indicator">
+                            <span className="live-dot" style={{ width: 6, height: 6 }} />
+                          </span>
+                        )}
+                      </button>
+                      {isPatientsGroup && isExpanded && patientsMenuOpen && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 26, marginBottom: 4 }}>
+                          {[
+                            { tabKey: 'LONG_TERM', text: 'Long Term', count: careCounts.longTerm },
+                            { tabKey: 'SHORT_TERM', text: 'Short Term', count: careCounts.shortTerm },
+                          ].map((sub) => {
+                            const subActive = activePage === 'patients' && patientsTab === sub.tabKey;
+                            return (
+                              <button
+                                key={sub.tabKey}
+                                type="button"
+                                className={`nav-item${subActive ? ' active' : ''}`}
+                                onClick={() => {
+                                  navigateWithTarget({
+                                    page: 'patients',
+                                    patientsTab: sub.tabKey,
+                                    ...(sub.tabKey === 'SHORT_TERM' ? { shortTermPeriod: 'all' } : {}),
+                                  });
+                                  if (sidebarOpen) toggleSidebar();
+                                }}
+                                style={{
+                                  paddingTop: 6,
+                                  paddingBottom: 6,
+                                  paddingLeft: 10,
+                                  paddingRight: 10,
+                                  fontSize: '12.5px',
+                                  justifyContent: 'space-between',
+                                }}
+                              >
+                                <span className="nav-label" style={{ opacity: 1, maxWidth: 140 }}>{sub.text}</span>
+                                <span
+                                  style={{
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    padding: '1px 7px',
+                                    borderRadius: 999,
+                                    background: subActive ? 'rgba(255,255,255,0.2)' : 'rgba(255,255,255,0.1)',
+                                    color: 'inherit',
+                                    lineHeight: 1.4,
+                                  }}
+                                >
+                                  {sub.count}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       )}
-                    </button>
+                    </React.Fragment>
                   );
                 })}
               </div>

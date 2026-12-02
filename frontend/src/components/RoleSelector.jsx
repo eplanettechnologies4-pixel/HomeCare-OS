@@ -30,6 +30,7 @@ export default function RoleSelector() {
 
   return (
     <div
+      className="topbar-role-selector"
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -39,10 +40,11 @@ export default function RoleSelector() {
         padding: '0 12px',
         height: 38,
         borderRadius: 'var(--radius-control)',
+        minWidth: 0,
       }}
     >
-      <Shield size={15} style={{ color: 'var(--primary)' }} />
-      <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+      <Shield size={15} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+      <span className="topbar-role-label" style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
         Role:
       </span>
       <select

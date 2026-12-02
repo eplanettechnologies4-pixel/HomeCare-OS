@@ -31,6 +31,7 @@ import {
   resolvePatientFileResponseState,
   getDirectoryEmptyMessage,
 } from '../utils/patientDirectoryHelpers';
+import { filterPatientFileDirectory } from '../utils/adminOverviewHelpers';
 
 // Master Clinical Records Tiles Catalog
 const TILES_CATALOG = {
@@ -186,19 +187,37 @@ export default function PatientFile() {
   const [markErrorReason, setMarkErrorReason] = useState('');
   const [submittingMarkError, setSubmittingMarkError] = useState(false);
 
-  // ── Fetch Patients List ───────────────────────────────────────────────────
+  // ── Fetch Patients List (LONG_TERM only for ongoing clinical file) ───────
   const fetchList = useCallback(async () => {
     setListLoading(true);
     try {
       const isClinician = isClinicianRole(currentRole);
-      const endpoint = isClinician ? '/staff-portal/patients/' : '/patients/';
-      const res = await apiFetch(endpoint);
-      if (res.ok) {
+      const baseEndpoint = isClinician ? '/staff-portal/patients/' : '/patients/';
+      let nextPath = `${baseEndpoint}?care_type=LONG_TERM`;
+      const collected = [];
+      let guard = 0;
+      while (nextPath && guard < 20) {
+        guard += 1;
+        const res = await apiFetch(nextPath);
+        if (!res.ok) break;
         const data = await res.json();
-        const items = Array.isArray(data) ? data : (data.results || []);
-        setPatientsList(items);
-        setListLoaded(true);
+        if (Array.isArray(data)) {
+          collected.push(...data);
+          break;
+        }
+        collected.push(...(data.results || []));
+        if (!data.next) break;
+        try {
+          const parsed = new URL(data.next, 'http://localhost');
+          const apiIdx = parsed.pathname.indexOf('/api/');
+          const relPath = apiIdx >= 0 ? parsed.pathname.slice(apiIdx + 4) : parsed.pathname;
+          nextPath = `${relPath}${parsed.search || ''}`;
+        } catch {
+          break;
+        }
       }
+      setPatientsList(filterPatientFileDirectory(collected));
+      setListLoaded(true);
     } catch (e) {
       console.warn('[PatientFile] Failed to load patients list:', e);
     } finally {
@@ -1775,6 +1794,98 @@ export default function PatientFile() {
           </div>
         )}
       </div>
+
+      {/* ── SHORT-TERM CARE-TYPE NOTICE (IF VIEWED VIA DIRECT LINK) ─────────── */}
+      {p.care_type === 'SHORT_TERM' && (
+        <div
+          style={{
+            background: '#FEF3C7',
+            border: '1.5px solid #F59E0B',
+            color: '#92400E',
+            borderRadius: '14px',
+            padding: '14px 18px',
+            marginBottom: '20px',
+            fontSize: '13px',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+          }}
+        >
+          <AlertTriangle size={18} />
+          <span>
+            This patient is classified as Short Term. Patient File clinical writes are disabled; open Patients → Short Term for Service Notes, or admit as Long Term to enable ongoing charting.
+          </span>
+        </div>
+      )}
+
+      {/* ── EARLIER SERVICES (SHORT-TERM SERVICE NOTES BEFORE ADMISSION) ─────── */}
+      {Array.isArray(patientFileData?.earlier_services) && patientFileData.earlier_services.length > 0 && (
+        <div
+          style={{
+            background: '#FFFFFF',
+            borderRadius: '16px',
+            border: '1px solid #DDD6FE',
+            padding: '20px',
+            marginBottom: '24px',
+            boxShadow: '0 2px 6px rgba(109,40,217,0.04)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+            <div>
+              <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#4C1D95', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <FileText size={16} color="#6D28D9" /> Earlier services (Read-Only Short-Term History)
+              </h3>
+              <div style={{ fontSize: '12px', color: '#64748B', marginTop: '2px' }}>
+                Preserved service notes from before this patient was admitted to Long-Term Care
+              </div>
+            </div>
+            <span style={{ fontSize: '12px', fontWeight: 700, color: '#6D28D9', background: '#F5F3FF', padding: '4px 10px', borderRadius: '999px' }}>
+              {patientFileData.earlier_services.length} record{patientFileData.earlier_services.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {patientFileData.earlier_services.map((svc) => (
+              <div
+                key={svc.id}
+                style={{
+                  border: '1px solid #E2E8F0',
+                  borderRadius: '10px',
+                  padding: '10px 14px',
+                  background: '#F8FAFC',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '13px', fontWeight: 700, color: '#1E1B4B' }}>
+                  <span>
+                    Booking #{svc.booking_id} · {svc.service_given}
+                    {svc.corrects ? ` (Correction to #${svc.corrects})` : ''}
+                  </span>
+                  <span style={{ fontSize: '12px', fontWeight: 600, color: '#64748B' }}>
+                    {svc.performed_at
+                      ? `${new Date(svc.performed_at).toLocaleString('en-GB', { timeZone: 'Asia/Karachi' })} (PKT)`
+                      : '—'}
+                  </span>
+                </div>
+                {(svc.item_or_medicine || svc.dose) && (
+                  <div style={{ fontSize: '12px', color: '#334155', marginTop: '4px' }}>
+                    {svc.item_or_medicine ? `Item/Med: ${svc.item_or_medicine}` : ''}
+                    {svc.item_or_medicine && svc.dose ? ' · ' : ''}
+                    {svc.dose ? `Dose: ${svc.dose}` : ''}
+                  </div>
+                )}
+                {svc.site_or_remarks && (
+                  <div style={{ fontSize: '12px', color: '#475569', marginTop: '2px' }}>
+                    {svc.site_or_remarks}
+                  </div>
+                )}
+                <div style={{ fontSize: '11px', color: '#94A3B8', marginTop: '4px' }}>
+                  Recorded by {svc.performed_by_name || svc.recorded_by_name || 'Staff'}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* ── PART C: CLINICAL RECORDS TILES & TIMELINE VIEWER ─────────────────── */}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 1fr) 2fr', gap: '20px', alignItems: 'start' }}>

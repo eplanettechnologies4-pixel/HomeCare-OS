@@ -350,6 +350,7 @@ class RosterAssignmentSerializer(serializers.ModelSerializer):
     buddy_name = serializers.CharField(source='buddy_staff.full_name', read_only=True, default='')
     supervisor_name = serializers.CharField(source='supervisor.full_name', read_only=True, default='')
     driver_name = serializers.CharField(source='driver.full_name', read_only=True, default='')
+    transport_mode_display = serializers.CharField(source='get_transport_mode_display', read_only=True, default='')
 
     class Meta:
         model = RosterAssignment
@@ -360,6 +361,7 @@ class RosterAssignmentSerializer(serializers.ModelSerializer):
             'buddy_staff', 'buddy_name', 'driver', 'driver_name',
             'driver_pickup_time', 'patients',
             'transport_driver_name', 'transport_driver_phone', 'transport_pickup_time',
+            'transport_needed', 'transport_mode', 'transport_mode_display', 'transport_notes',
             'revision', 'is_published', 'created_at', 'updated_at'
         ]
 

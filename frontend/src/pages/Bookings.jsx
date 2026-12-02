@@ -61,6 +61,7 @@ function NewBookingModal({ onClose, onSubmit }) {
     prescription_name: '',
     allergies: 'NKDA',
     service_type: 'doctors',
+    care_type: 'SHORT_TERM',
     requested_item: 'Online Specialist',
     service_mode: 'online',
     provider_level: 'specialist',
@@ -136,6 +137,7 @@ function NewBookingModal({ onClose, onSubmit }) {
     setForm(f => ({
       ...f,
       service_type: catId,
+      care_type: catId === 'long_term' ? 'LONG_TERM' : 'SHORT_TERM',
       package_type: pkgType,
       requested_item: firstItem ? firstItem.name : '',
       service_mode: mode,
@@ -643,6 +645,18 @@ function NewBookingModal({ onClose, onSubmit }) {
             <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--teal-900)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
               <Clock size={15} style={{ color: 'var(--teal-600)' }} />
               3. Service Catalogue & Shift Details (Required)
+            </div>
+
+            <div className="form-group" style={{ marginBottom: 10 }}>
+              <label className="form-label">Service Classification *</label>
+              <select
+                className="form-select"
+                value={form.care_type || 'SHORT_TERM'}
+                onChange={e => set('care_type', e.target.value)}
+              >
+                <option value="SHORT_TERM">Short term service (One-off / Procedure)</option>
+                <option value="LONG_TERM">Long term (Admitted / Ongoing Care)</option>
+              </select>
             </div>
 
             {/* Category and Item Selectors */}
@@ -1501,6 +1515,7 @@ export default function Bookings() {
               reference_code: bkRef,
               patient_id: Number(patientId),
               service_type: form.service_type || 'short_service',
+              care_type: form.care_type || (form.service_type === 'long_term' ? 'LONG_TERM' : 'SHORT_TERM'),
               requested_item: form.requested_item || '',
               service_mode: form.service_mode || '',
               provider_level: form.provider_level || '',

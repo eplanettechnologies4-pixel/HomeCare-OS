@@ -27,7 +27,8 @@ function generatePassword() {
   return Array.from({ length: 10 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
 }
 
-export default function AddPatientModal({ onClose }) {
+export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM' }) {
+  const isLongTermDefault = initialCareType === 'LONG_TERM';
   const patients                  = useStore((s) => s.patients);
   const staff                     = useStore((s) => s.staff);
   const catalog                   = useStore((s) => s.catalog);
@@ -39,6 +40,7 @@ export default function AddPatientModal({ onClose }) {
   const createPatientPortalUser   = useStore((s) => s.createPatientPortalUser);
   const setSelectedPatient        = useStore((s) => s.setSelectedPatient);
   const setActivePage             = useStore((s) => s.setActivePage);
+  const navigateWithTarget        = useStore((s) => s.navigateWithTarget);
 
   useEffect(() => {
     fetchStaff();
@@ -72,19 +74,20 @@ export default function AddPatientModal({ onClose }) {
     prescription_name: '',
 
     // Required Service, Shift & Payment
-    service_type: 'doctors',
-    requested_item: 'Online Specialist',
-    service_mode: 'online',
-    provider_level: 'specialist',
-    shift_role: '',
+    service_type: isLongTermDefault ? 'long_term' : 'doctors',
+    care_type: initialCareType || 'SHORT_TERM',
+    requested_item: isLongTermDefault ? 'Per month - 8h - Registered Nurse (RN)' : 'Online Specialist',
+    service_mode: isLongTermDefault ? '' : 'online',
+    provider_level: isLongTermDefault ? '' : 'specialist',
+    shift_role: isLongTermDefault ? 'rn' : '',
     rental_period: '',
     delivery_charge: '',
-    estimated_price: 3500,
+    estimated_price: isLongTermDefault ? null : 3500,
     scheduled_time: '',
-    shift_duration: '4_hours',
-    shift_frequency: 'once',
+    shift_duration: isLongTermDefault ? '8_hours' : '4_hours',
+    shift_frequency: isLongTermDefault ? 'monthly' : 'once',
     payment_method: 'cash_on_delivery',
-    amount: '3500',
+    amount: isLongTermDefault ? '' : '3500',
     care_manager_id: careManagers[0]?.id || '',
 
     // Optional Preferences
@@ -98,6 +101,7 @@ export default function AddPatientModal({ onClose }) {
   const [validationError, setValidationError]         = useState('');
   const [duplicateWarning, setDuplicateWarning]       = useState('');
   const [isSubmitting, setIsSubmitting]               = useState(false);
+  const [includeInitialBooking, setIncludeInitialBooking] = useState(false);
   const [showScheduleDuty, setShowScheduleDuty]       = useState(false);
 
   // ── Portal Credentials State ───────────────────────────────────────────────
@@ -189,6 +193,7 @@ export default function AddPatientModal({ onClose }) {
     setForm(f => ({
       ...f,
       service_type: catId,
+      care_type: catId === 'long_term' ? 'LONG_TERM' : 'SHORT_TERM',
       package_type: pkgType,
       requested_item: firstItem ? firstItem.name : '',
       service_mode: mode,
@@ -297,10 +302,11 @@ export default function AddPatientModal({ onClose }) {
   };
 
   const handleSubmit = async (e) => {
-    if (e) e.preventDefault();
+    if (e?.preventDefault) e.preventDefault();
+    const goToStaffDuties = Boolean(e?.goToStaffDuties || e?.scheduleAfterSave);
     setValidationError('');
 
-    // Strict Validation for 13 Required Intake Fields
+    // Core Patient Registration Validation (Step 1 of 2)
     if (!form.patient_name.trim()) {
       setValidationError('1. Patient Name is required.');
       return;
@@ -314,47 +320,15 @@ export default function AddPatientModal({ onClose }) {
       return;
     }
     if (!form.address.trim()) {
-      setValidationError('4. Home Address written is required.');
-      return;
-    }
-    if (!form.latitude || !form.longitude) {
-      setValidationError('5. Current Location coordinates (GPS Latitude/Longitude) are required.');
-      return;
-    }
-    if (!form.emergency_contact_name.trim() || !form.emergency_contact_phone.trim()) {
-      setValidationError('6. Emergency Contact Name and Phone Number are required.');
+      setValidationError('4. Home Address is required.');
       return;
     }
     if (!form.diagnosis.trim()) {
-      setValidationError('7. Diagnosis or Medical Condition is required.');
+      setValidationError('5. Diagnosis or Medical Condition is required.');
       return;
     }
-    if (form.has_prescription && !form.prescription_name) {
-      setValidationError('8. Please upload a Picture (Pic) or Document of the Prescription / Hospital Discharge Summary.');
-      return;
-    }
-    if (!form.has_prescription && !form.consult_doctor_needed) {
-      setValidationError('8. Consult a Doctor is required when no prescription is available.');
-      return;
-    }
-    if (!form.allergies || !form.allergies.trim()) {
-      setValidationError('9. Allergies field is required (specify NKDA if no known allergies).');
-      return;
-    }
-    if (!form.service_type) {
-      setValidationError('10. Required Service Type must be selected.');
-      return;
-    }
-    if (!form.scheduled_time) {
-      setValidationError('11. Required Start Date and Time is required.');
-      return;
-    }
-    if (!form.shift_duration || !form.shift_frequency) {
-      setValidationError('12. Shift Duration and Frequency are required.');
-      return;
-    }
-    if (!form.payment_method) {
-      setValidationError('13. Payment Method is required.');
+    if (includeInitialBooking && !form.scheduled_time) {
+      setValidationError('Start Date and Time is required when creating an upfront booking.');
       return;
     }
 
@@ -364,6 +338,7 @@ export default function AddPatientModal({ onClose }) {
       const nameParts = form.patient_name.trim().split(/\s+/);
       const first_name = nameParts[0] || 'Unknown';
       const last_name = nameParts.slice(1).join(' ') || '.';
+      const selectedCm = careManagers.find((cm) => String(cm.id) === String(form.care_manager_id));
 
       // 1. Create Patient Record in EMR
       const patientPayload = {
@@ -377,68 +352,70 @@ export default function AddPatientModal({ onClose }) {
         latitude: parseFloat(form.latitude) || 33.57,
         longitude: parseFloat(form.longitude) || 73.15,
         primary_diagnosis: form.diagnosis.trim(),
-        allergies: form.allergies.trim() || 'NKDA',
+        allergies: (form.allergies || '').trim() || 'NKDA',
         blood_type: form.blood_type || '',
-        emergency_contact_name: form.emergency_contact_name.trim(),
-        emergency_contact_phone: form.emergency_contact_phone.trim(),
+        emergency_contact_name: (form.emergency_contact_name || '').trim(),
+        emergency_contact_phone: (form.emergency_contact_phone || '').trim(),
         emergency_contact_relation: 'Emergency Contact',
         assigned_care_manager: form.care_manager_id ? Number(form.care_manager_id) : null,
+        care_type: form.care_type || (form.service_type === 'long_term' ? 'LONG_TERM' : 'SHORT_TERM'),
         is_active: true,
       };
 
       const pRes = await createPatient(patientPayload);
-      let patientId = null;
-      let createdPatient = null;
-
-      if (pRes.success && pRes.data) {
-        patientId = pRes.data.id;
-        createdPatient = pRes.data;
-      } else {
-        patientId = Date.now();
-        createdPatient = { id: patientId, full_name: form.patient_name, ...patientPayload };
+      if (!pRes.success || !pRes.data) {
+        setIsSubmitting(false);
+        setValidationError(pRes.error || 'Could not save patient record. Please check required fields.');
+        return;
       }
 
-      // 2. Automatically Create the Initial Clinical Booking
-      const amt = Number(form.amount) || 2500;
-      const paid = form.payment_method === 'advance' ? amt : 0;
+      const createdPatient = pRes.data;
+      const patientId = createdPatient.id;
 
-      const bookingPayload = {
-        patient_id: Number(patientId),
-        service_type: form.service_type || 'short_service',
-        requested_item: form.requested_item || '',
-        service_mode: form.service_mode || '',
-        provider_level: form.provider_level || '',
-        shift_role: form.shift_role || '',
-        rental_period: form.rental_period || '',
-        estimated_price: form.estimated_price !== null && form.estimated_price !== undefined ? Number(form.estimated_price) : null,
-        scheduled_time: form.scheduled_time ? new Date(form.scheduled_time).toISOString() : new Date().toISOString(),
-        shift_duration: form.shift_duration || '4_hours',
-        shift_frequency: form.shift_frequency || 'once',
-        payment_method: form.payment_method || 'cash_on_delivery',
-        status: 'pending',
-        payment_status: form.payment_method === 'advance' ? 'advance' : 'pending',
-        address: form.address,
-        latitude: form.latitude,
-        longitude: form.longitude,
-        patient_dob: form.patient_dob,
-        patient_age: Number(form.patient_age) || 60,
-        emergency_contact_name: form.emergency_contact_name,
-        emergency_contact_phone: form.emergency_contact_phone,
-        email: form.email,
-        diagnosis: form.diagnosis,
-        allergies: form.allergies || 'NKDA',
-        has_prescription: !!form.has_prescription,
-        consult_doctor_needed: !!form.consult_doctor_needed,
-        gender_preference: form.gender_preference || 'any',
-        consultant_name: form.consultant_name || '',
-        consultant_details: form.consultant_details || '',
-        notes: form.delivery_charge ? `${form.notes || ''} [Delivery Charge: PKR ${form.delivery_charge}]`.trim() : (form.notes || ''),
-        amount: amt,
-        amount_paid: paid,
-        care_manager_name: 'Hina Malik (Care Coordinator)',
-      };
+      // 2. Optional Upfront Initial Booking (Step 2 Staff Duties normally handles assignment & roster/shift creation)
+      if (includeInitialBooking) {
+        const amt = Number(form.amount) || 2500;
+        const paid = form.payment_method === 'advance' ? amt : 0;
 
-      await createBooking(bookingPayload);
+        const bookingPayload = {
+          patient_id: Number(patientId),
+          service_type: form.service_type || (patientPayload.care_type === 'LONG_TERM' ? 'long_term' : 'short_service'),
+          care_type: patientPayload.care_type,
+          requested_item: form.requested_item || '',
+          service_mode: form.service_mode || '',
+          provider_level: form.provider_level || '',
+          shift_role: form.shift_role || '',
+          rental_period: form.rental_period || '',
+          estimated_price: form.estimated_price !== null && form.estimated_price !== undefined ? Number(form.estimated_price) : null,
+          scheduled_time: form.scheduled_time ? new Date(form.scheduled_time).toISOString() : new Date().toISOString(),
+          shift_duration: form.shift_duration || '4_hours',
+          shift_frequency: form.shift_frequency || 'once',
+          payment_method: form.payment_method || 'cash_on_delivery',
+          status: 'pending',
+          payment_status: form.payment_method === 'advance' ? 'advance' : 'pending',
+          address: form.address,
+          latitude: form.latitude,
+          longitude: form.longitude,
+          patient_dob: form.patient_dob,
+          patient_age: Number(form.patient_age) || 60,
+          emergency_contact_name: form.emergency_contact_name || '',
+          emergency_contact_phone: form.emergency_contact_phone || '',
+          email: form.email || '',
+          diagnosis: form.diagnosis,
+          allergies: (form.allergies || '').trim() || 'NKDA',
+          has_prescription: !!form.has_prescription,
+          consult_doctor_needed: !!form.consult_doctor_needed,
+          gender_preference: form.gender_preference || 'any',
+          consultant_name: form.consultant_name || '',
+          consultant_details: form.consultant_details || '',
+          notes: form.delivery_charge ? `${form.notes || ''} [Delivery Charge: PKR ${form.delivery_charge}]`.trim() : (form.notes || ''),
+          amount: amt,
+          amount_paid: paid,
+          care_manager_name: selectedCm?.full_name || 'Unassigned',
+        };
+
+        await createBooking(bookingPayload);
+      }
 
       // 3. Create Patient Portal Login (if enabled)
       if (portalForm.create_portal_account && portalForm.portal_username && portalForm.portal_password) {
@@ -450,7 +427,6 @@ export default function AddPatientModal({ onClose }) {
       }
 
       setIsSubmitting(false);
-      // Show credentials confirmation before navigating to Patient 360
       setCreatedPatientForNav(createdPatient);
       if (portalForm.create_portal_account) {
         setCreatedPortalCreds({
@@ -458,12 +434,17 @@ export default function AddPatientModal({ onClose }) {
           password: portalForm.portal_password,
           patientName: form.patient_name,
         });
-      } else if (e?.scheduleAfterSave) {
-        setShowScheduleDuty(true);
+      } else if (goToStaffDuties) {
+        if (onClose) onClose();
+        setSelectedPatient(createdPatient);
+        navigateWithTarget({ page: 'staff-duties', dutyPatientId: createdPatient.id });
       } else {
         if (onClose) onClose();
         setSelectedPatient(createdPatient);
-        setActivePage('patient-360');
+        navigateWithTarget({
+          page: createdPatient.care_type === 'LONG_TERM' ? 'patient-file' : 'patients',
+          patientsTab: createdPatient.care_type || 'SHORT_TERM',
+        });
       }
     } catch (err) {
       setIsSubmitting(false);
@@ -530,24 +511,29 @@ export default function AddPatientModal({ onClose }) {
           <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
             <button
               type="button"
-              className="btn btn-outline"
-              onClick={() => {
-                setCreatedPortalCreds(null);
-                setShowScheduleDuty(true);
-              }}
-            >
-              Schedule Duty Now
-            </button>
-            <button
               className="btn btn-primary"
               onClick={() => {
                 setCreatedPortalCreds(null);
                 if (onClose) onClose();
                 setSelectedPatient(createdPatientForNav);
-                setActivePage('patient-360');
+                navigateWithTarget({ page: 'staff-duties', dutyPatientId: createdPatientForNav?.id });
               }}
             >
-              <UserCheck size={15} /> Done — Open Patient Profile
+              Next: Assign Staff Duties →
+            </button>
+            <button
+              className="btn btn-outline"
+              onClick={() => {
+                setCreatedPortalCreds(null);
+                if (onClose) onClose();
+                setSelectedPatient(createdPatientForNav);
+                navigateWithTarget({
+                  page: createdPatientForNav?.care_type === 'LONG_TERM' ? 'patient-file' : 'patients',
+                  patientsTab: createdPatientForNav?.care_type || 'SHORT_TERM',
+                });
+              }}
+            >
+              <UserCheck size={15} /> Done — View Patient
             </button>
           </div>
         </div>
@@ -562,12 +548,15 @@ export default function AddPatientModal({ onClose }) {
         {/* Header */}
         <div className="modal-header" style={{ paddingBottom: 12 }}>
           <div>
+            <div style={{ display: 'inline-block', fontSize: '0.7rem', fontWeight: 800, color: '#6D28D9', background: '#F5F3FF', border: '1px solid #DDD6FE', padding: '2px 8px', borderRadius: 999, marginBottom: 4 }}>
+              STEP 1 OF 2 · PATIENT REGISTRATION → NEXT: STAFF DUTIES
+            </div>
             <h2 style={{ fontFamily: 'var(--font-heading)', fontSize: '1.2rem', margin: 0, color: 'var(--teal-800)', display: 'flex', alignItems: 'center', gap: 8 }}>
               <Stethoscope size={20} style={{ color: 'var(--teal-600)' }} />
-              Register & Onboard New Patient
+              Add Patient
             </h2>
             <div style={{ fontSize: '0.78rem', color: 'var(--status-grey)', marginTop: 2 }}>
-              Standardized Clinical Intake & EMR Registration Protocol
+              Register patient details & classification first, then assign Staff, Care Manager & Transport in Staff Duties.
             </div>
           </div>
           <button className="btn btn-ghost btn-icon" onClick={onClose} disabled={isSubmitting}><X size={16} /></button>
@@ -947,13 +936,46 @@ export default function AddPatientModal({ onClose }) {
             </div>
           </div>
 
-          {/* ── SECTION 3: SERVICE, SHIFT TIMING & FREQUENCY (REQUIRED) ────────── */}
+          {/* ── SECTION 3: CLASSIFICATION, CARE MANAGER & OPTIONAL BOOKING ────── */}
           <div style={{ marginBottom: 18, borderBottom: '1px solid #e5e7eb', paddingBottom: 16 }}>
             <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--teal-900)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
               <Clock size={15} style={{ color: 'var(--teal-600)' }} />
-              3. Service Catalogue & Shift Details (Required)
+              3. Care Classification & Coordinator
             </div>
 
+            <div className="grid-2" style={{ gap: 10, marginBottom: 12 }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Service Classification *</label>
+                <select
+                  className="form-select"
+                  value={form.care_type || 'SHORT_TERM'}
+                  onChange={e => setForm(f => ({ ...f, care_type: e.target.value }))}
+                >
+                  <option value="SHORT_TERM">Short term service (One-off / Procedure)</option>
+                  <option value="LONG_TERM">Long term (Permanent / Ongoing Care)</option>
+                </select>
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Assigned Care Manager</label>
+                <select className="form-select" value={form.care_manager_id} onChange={e => set('care_manager_id', e.target.value)}>
+                  <option value="">Unassigned (Select in Step 2)</option>
+                  {careManagers.map(cm => <option key={cm.id} value={cm.id}>{cm.full_name} ({cm.role_display})</option>)}
+                </select>
+              </div>
+            </div>
+
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: '0.84rem', fontWeight: 600, color: '#4C1D95', cursor: 'pointer', marginBottom: includeInitialBooking ? 12 : 0 }}>
+              <input
+                type="checkbox"
+                checked={includeInitialBooking}
+                onChange={(e) => setIncludeInitialBooking(e.target.checked)}
+                style={{ accentColor: '#6D28D9' }}
+              />
+              <span>Also create an initial Service Booking now (optional — Staff Duties handles booking & roster)</span>
+            </label>
+
+            {includeInitialBooking && (
+            <>
             {/* Category and Item Selectors */}
             <div className="grid-2" style={{ gap: 10, marginBottom: 10 }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
@@ -1218,14 +1240,9 @@ export default function AddPatientModal({ onClose }) {
                   );
                 })()}
               </div>
-
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Assigned Care Manager</label>
-                <select className="form-select" value={form.care_manager_id} onChange={e => set('care_manager_id', e.target.value)}>
-                  {careManagers.map(cm => <option key={cm.id} value={cm.id}>{cm.full_name} ({cm.role_display})</option>)}
-                </select>
-              </div>
             </div>
+            </>
+            )}
           </div>
 
           {/* ── SECTION 4: OPTIONAL FIELDS & CLINICAL PREFERENCES ─────────────── */}
@@ -1281,20 +1298,28 @@ export default function AddPatientModal({ onClose }) {
         </div>
 
         {/* Modal Footer */}
-        <div className="modal-footer" style={{ borderTop: '1px solid #e5e7eb', padding: '14px 24px', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+        <div className="modal-footer" style={{ borderTop: '1px solid #e5e7eb', padding: '14px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-ghost" onClick={onClose} disabled={isSubmitting}>Cancel</button>
-          <button
-            type="button"
-            className="btn btn-outline"
-            onClick={() => handleSubmit({ scheduleAfterSave: true })}
-            disabled={isSubmitting}
-            style={{ padding: '8px 16px', fontWeight: 700, borderColor: '#0f766e', color: '#0f766e' }}
-          >
-            {isSubmitting ? 'Saving…' : 'Save & Schedule Duty'}
-          </button>
-          <button type="button" className="btn btn-primary" onClick={handleSubmit} disabled={isSubmitting} style={{ padding: '8px 24px', fontWeight: 800 }}>
-            {isSubmitting ? 'Registering Patient…' : 'Register & Onboard Patient →'}
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => handleSubmit({ goToStaffDuties: false })}
+              disabled={isSubmitting}
+              style={{ padding: '8px 16px', fontWeight: 700, borderColor: '#0f766e', color: '#0f766e' }}
+            >
+              {isSubmitting ? 'Saving…' : 'Save Patient Only'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => handleSubmit({ goToStaffDuties: true })}
+              disabled={isSubmitting}
+              style={{ padding: '8px 22px', fontWeight: 800 }}
+            >
+              {isSubmitting ? 'Saving Patient…' : 'Save & Next: Assign Staff Duties →'}
+            </button>
+          </div>
         </div>
       </div>
       <ScheduleDutyModal

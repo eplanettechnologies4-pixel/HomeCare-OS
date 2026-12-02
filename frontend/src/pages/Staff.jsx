@@ -421,8 +421,8 @@ export default function Staff() {
     <div>
       <div className="section-header">
         <div>
-          <h1 className="page-title">Staff & Attendance Management</h1>
-          <p className="page-subtitle">Staff directory, field visit check-in/out attendance, leave requests & overtime tracking</p>
+          <h1 className="page-title">Staff Directory & Attendance</h1>
+          <p className="page-subtitle">Staff profiles, feedback & reviews, daily attendance log, and leave requests</p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
           {isAdminOrCareMgr && (
@@ -430,9 +430,6 @@ export default function Staff() {
               <Sliders size={14} /> Threshold Rules
             </button>
           )}
-          <button className="btn btn-primary" onClick={handleExportCSV}>
-            <Download size={14} /> Export Payroll CSV
-          </button>
         </div>
       </div>
 
@@ -440,11 +437,8 @@ export default function Staff() {
       <div className="tabs-bar" style={{ marginBottom: 20 }}>
         {[
           { id: 'directory', label: 'Staff Directory' },
-          { id: 'roster',    label: 'Duty Roster & Scheduling' },
           { id: 'daily-log', label: 'Daily Attendance Log' },
-          { id: 'calendar',  label: 'Individual Nurse Calendar' },
           { id: 'leave',     label: 'Leave Requests' },
-          { id: 'payroll',   label: 'Monthly Payroll Feed' },
         ].map(t => (
           <button
             key={t.id}
@@ -456,11 +450,6 @@ export default function Staff() {
           </button>
         ))}
       </div>
-
-      {/* ── 0. DUTY ROSTER & SCHEDULING TAB ─────────────────────────────────── */}
-      {activeSubTab === 'roster' && (
-        <StaffRosterTab />
-      )}
 
       {/* ── 1. STAFF DIRECTORY TAB ────────────────────────────────────────── */}
       {activeSubTab === 'directory' && (

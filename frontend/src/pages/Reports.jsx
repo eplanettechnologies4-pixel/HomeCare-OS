@@ -210,7 +210,7 @@ export default function Reports() {
                   Clinical Vital Signs Monitoring Flowsheet (Form B)
                 </h3>
                 <p style={{ margin: '4px 0 0', fontSize: '0.8rem', color: 'var(--status-grey)' }}>
-                  South East Hospital / eHealth frequent clinical parameters, telemetry checks, and I/O balances
+                  eHealth Hospital at Home frequent clinical parameters, telemetry checks, and I/O balances
                 </p>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>

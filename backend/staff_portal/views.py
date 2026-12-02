@@ -16,7 +16,8 @@ from rest_framework.throttling import AnonRateThrottle, UserRateThrottle
 from rest_framework.views import APIView
 
 from accounts.models import AuditLog
-from bookings.models import Booking, BookingStatus, ServiceMode, ServiceType
+from bookings.models import Booking, BookingStatus, ServiceMode, ServiceType, CareType, ShortTermServiceNote
+from bookings.serializers import ShortTermServiceNoteSerializer
 from homecareOS.permissions import (
     IsAdminOrSuperAdmin,
     IsFinancialStaff,
@@ -488,9 +489,9 @@ class StaffPortalHomeView(APIView):
                     'target': 'vitals',
                 })
 
-        # 5b. Pending shift notes check
+        # 5b. Pending shift notes check (LONG_TERM / standard files only; short-term uses Service Notes)
         timeout_hours = getattr(settings, 'SHIFT_NOTE_TIMEOUT_HOURS', 2)
-        if duty_state == 'on_duty' and active_booking:
+        if duty_state == 'on_duty' and active_booking and getattr(active_booking, 'care_type', None) != CareType.SHORT_TERM:
             shift_started = active_booking.scheduled_time
             if now >= shift_started + datetime.timedelta(hours=timeout_hours):
                 has_note = active_booking.patient.nurse_notes.filter(
@@ -562,6 +563,8 @@ class StaffPortalHomeView(APIView):
             ).select_related('assigned_care_manager')
 
             for p in assigned_patients_qs:
+                if getattr(p, 'care_type', None) == CareType.SHORT_TERM:
+                    continue
                 is_unlocked, _ = is_patient_unlocked_for_user(request.user, p.id, now=now)
                 is_file_locked = not is_unlocked
                 latest_v = VitalSign.objects.filter(
@@ -677,10 +680,66 @@ class StaffPortalHomeView(APIView):
                     } if (latest_ho and not is_file_locked) else None,
                     'is_current_visit': is_current,
                     'is_active_today': has_booking_today,
+                    'care_type': p.care_type,
                 })
 
             # Sort: current visit first, then active today, then name
             nurse_patients_list.sort(key=lambda x: (not x['is_current_visit'], not x['is_active_today'], x['name']))
+
+        # Short-term service bookings assigned to this nurse (Service Cards, not Patient File)
+        st_cutoff = now - datetime.timedelta(days=7)
+        st_bookings_qs = (
+            Booking.objects.filter(
+                staff_booking_q(staff),
+                care_type=CareType.SHORT_TERM,
+                patient__care_type=CareType.SHORT_TERM,
+            )
+            .exclude(status=BookingStatus.CANCELLED)
+            .filter(
+                Q(status__in=[BookingStatus.ASSIGNED, BookingStatus.EN_ROUTE, BookingStatus.IN_PROGRESS, BookingStatus.PENDING])
+                | Q(scheduled_time__gte=st_cutoff)
+            )
+            .select_related('patient')
+            .order_by('-scheduled_time')[:50]
+        )
+        st_bookings = list(st_bookings_qs)
+        st_booking_ids = [b.id for b in st_bookings]
+        from staff_portal.models import NurseVisit
+        active_st_visits = {
+            nv.booking_id: nv
+            for nv in NurseVisit.objects.filter(booking_id__in=st_booking_ids, nurse=staff, is_ended=False)
+        }
+        st_notes_by_booking = {}
+        for sn in ShortTermServiceNote.objects.filter(booking_id__in=st_booking_ids).select_related('performed_by', 'booking').order_by('-performed_at', '-created_at'):
+            st_notes_by_booking.setdefault(sn.booking_id, []).append(ShortTermServiceNoteSerializer(sn).data)
+
+        short_term_services_list = []
+        for b in st_bookings:
+            av = active_st_visits.get(b.id)
+            notes_for_b = st_notes_by_booking.get(b.id, [])
+            short_term_services_list.append({
+                'booking_id': b.id,
+                'reference_code': b.reference_code or f'BK-{b.id}',
+                'patient_id': b.patient_id,
+                'patient_name': b.patient.full_name,
+                'patient_mr': b.patient.mr_number,
+                'patient_phone': b.patient.phone or '',
+                'address': b.address or b.patient.address or '',
+                'service_type': b.service_type,
+                'service_type_display': b.get_service_type_display() if hasattr(b, 'get_service_type_display') else b.service_type,
+                'requested_item': b.requested_item or '',
+                'scheduled_time': b.scheduled_time.isoformat() if b.scheduled_time else None,
+                'status': b.status,
+                'status_display': b.get_status_display() if hasattr(b, 'get_status_display') else b.status,
+                'special_instructions': b.clinical_requirements or b.notes or '',
+                'active_visit': {
+                    'id': av.id,
+                    'checkin_time': av.checkin_time.isoformat() if av.checkin_time else None,
+                    'checkin_verified': bool(av.checkin_verified),
+                } if av else None,
+                'service_notes': notes_for_b,
+                'has_service_note': len(notes_for_b) > 0,
+            })
 
         # Deduplicate on server by (type + patient + source record), keeping only the latest
         alerts_raw.sort(key=lambda a: a.get('created_at', ''), reverse=True)
@@ -801,6 +860,7 @@ class StaffPortalHomeView(APIView):
             'quick_stats': quick_stats,
             'today_work': today_work,
             'nurse_patients': nurse_patients_list,
+            'short_term_services': short_term_services_list,
             'handovers': handovers_data,
             'roster_summary': roster_summary,
             'employment_status': emp_status_block,
@@ -1480,19 +1540,34 @@ class ClinicianPortalHomeView(APIView):
             )
 
         today_visits = []
-        for b in b_qs.order_by('scheduled_time'):
+        b_list = list(b_qs.order_by('scheduled_time'))
+        st_b_ids = [b.id for b in b_list if b.care_type == CareType.SHORT_TERM]
+        clin_notes_map = {}
+        if st_b_ids:
+            for sn in ShortTermServiceNote.objects.filter(booking_id__in=st_b_ids).select_related('performed_by', 'booking').order_by('-performed_at', '-created_at'):
+                clin_notes_map.setdefault(sn.booking_id, []).append(ShortTermServiceNoteSerializer(sn).data)
+        for b in b_list:
             p = b.patient
             buddy_name = (b.buddy_staff.full_name if b.buddy_staff else (b.buddy.full_name if b.buddy else 'None'))
             cm_name = p.assigned_care_manager.full_name if p.assigned_care_manager else 'Care Coordinator'
             today_visits.append({
                 'id': b.id,
+                'booking_id': b.id,
+                'reference_code': b.reference_code or f'BK-{b.id}',
                 'patient_id': p.id,
                 'patient_name': p.full_name,
                 'patient_code': p.patient_code or f"PT-{p.id}",
                 'mr_number': p.mr_number,
+                'patient_phone': p.phone or '',
+                'care_type': b.care_type,
+                'patient_care_type': p.care_type,
                 'visit_time': b.scheduled_time.astimezone(local_tz).strftime('%H:%M'),
-                'location': p.address or 'Islamabad, Pakistan',
+                'scheduled_time': b.scheduled_time.isoformat() if b.scheduled_time else None,
+                'location': b.address or p.address or 'Islamabad, Pakistan',
                 'visit_type': b.get_service_type_display() if hasattr(b, 'get_service_type_display') else b.service_type,
+                'requested_item': b.requested_item or '',
+                'special_instructions': b.clinical_requirements or b.notes or '',
+                'service_notes': clin_notes_map.get(b.id, []),
                 'buddy_staff': buddy_name,
                 'care_manager': cm_name,
                 'status': b.status,
@@ -2313,13 +2388,14 @@ class ShiftHandoverNoteListView(APIView):
         if not patient:
             return Response({'detail': 'Patient not found.'}, status=status.HTTP_404_NOT_FOUND)
 
-        from patients.scoping import get_assigned_patient_ids_for_clinician
+        from patients.scoping import get_assigned_patient_ids_for_clinician, enforce_long_term_patient_file_write
         assigned_pids = get_assigned_patient_ids_for_clinician(user)
         if assigned_pids is not None and patient.id not in assigned_pids:
             return Response(
                 {'detail': 'Nurse is not assigned to this patient.'},
                 status=status.HTTP_403_FORBIDDEN
             )
+        enforce_long_term_patient_file_write(patient)
 
         text = (request.data.get('text') or '').strip()
         if not text:
@@ -2747,6 +2823,10 @@ class StaffPortalPatientsListView(APIView):
         elif status_filter == 'inactive':
             qs = qs.filter(is_active=False)
 
+        care_type_filter = (request.query_params.get('care_type') or '').strip().upper()
+        if care_type_filter in ('LONG_TERM', 'SHORT_TERM'):
+            qs = qs.filter(care_type=care_type_filter)
+
         total_count = qs.count()
 
         try:
@@ -2782,6 +2862,8 @@ class StaffPortalPatientsListView(APIView):
                 'name': p.full_name,
                 'mr_number': p.mr_number,
                 'patient_code': p.patient_code or f"PT-{p.id}",
+                'care_type': p.care_type,
+                'care_type_display': p.get_care_type_display() if hasattr(p, 'get_care_type_display') else p.care_type,
                 'age': p.age if is_unlocked else None,
                 'gender': (p.get_gender_display() if hasattr(p, 'get_gender_display') else p.gender) if is_unlocked else '',
                 'diagnosis': (p.primary_diagnosis or 'Under clinical observation') if is_unlocked else 'Locked — Enter Duty PIN',

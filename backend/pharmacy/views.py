@@ -1,17 +1,33 @@
 import json
 from django.utils import timezone
-from django.db import transaction
+import datetime
+from django.db import IntegrityError, transaction
 from django.db.models import Q
+from django.shortcuts import get_object_or_404
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.pagination import PageNumberPagination
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 
-from .models import Medicine, MedicineOrder, MedicineOrderItem, MedicineOrderStatus
+from homecareOS.permissions import get_user_role
+from .models import (
+    Medicine,
+    MedicineOrder,
+    MedicineOrderItem,
+    MedicineOrderStatus,
+    Pharmacy,
+    PharmacyDailyReport,
+    PharmacyDailyReportAudit,
+)
 from .serializers import (
     MedicineSerializer,
     MedicineOrderListSerializer,
     MedicineOrderDetailSerializer,
+    PharmacySerializer,
+    PharmacyDailyReportSerializer,
+    get_karachi_today,
 )
 from staff.models import StaffMember
 from patients.models import Patient
@@ -255,3 +271,282 @@ class MedicineOrderViewSet(viewsets.ModelViewSet):
             'detail': 'Order marked as delivered with GPS verification.',
             'order': MedicineOrderDetailSerializer(order, context={'request': request}).data
         })
+
+
+def _get_user_pharmacy(user):
+    if not user or not user.is_authenticated:
+        return None
+    return Pharmacy.objects.filter(assigned_user=user, is_active=True).first()
+
+
+class IsPharmacyBranchAllowed(permissions.BasePermission):
+    """
+    - super_admin, admin: full read/write on pharmacy branches
+    - accountant: read-only
+    - pharmacy: read-only on own linked branch
+    """
+    message = 'Access to pharmacy branch records is restricted.'
+
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        role = get_user_role(request.user)
+        if request.user.is_superuser or role in ('super_admin', 'admin'):
+            return True
+        if role == 'accountant':
+            return request.method in permissions.SAFE_METHODS
+        if role == 'pharmacy':
+            return (
+                request.method in permissions.SAFE_METHODS
+                and _get_user_pharmacy(request.user) is not None
+            )
+        return False
+
+
+class IsPharmacyReportAllowed(permissions.BasePermission):
+    """
+    - super_admin, admin: full read/write across all pharmacies
+    - accountant: read-only across all pharmacies
+    - pharmacy: read/create/update strictly on own pharmacy (today/yesterday edit window enforced in view)
+    - all other roles: 403 Forbidden
+    """
+    message = 'Access to pharmacy daily financial reports is restricted to Administrators, Accountants, and linked Pharmacy accounts.'
+
+    def has_permission(self, request, view):
+        if not request.user or not request.user.is_authenticated:
+            return False
+        role = get_user_role(request.user)
+        if request.user.is_superuser or role in ('super_admin', 'admin'):
+            return True
+        if role == 'accountant':
+            return request.method in permissions.SAFE_METHODS
+        if role == 'pharmacy':
+            return _get_user_pharmacy(request.user) is not None
+        return False
+
+
+class PharmacyDailyReportPagination(PageNumberPagination):
+    page_size = 30
+    page_size_query_param = 'page_size'
+    max_page_size = 200
+
+
+def _snapshot_report(report):
+    return {
+        'pharmacy_id': report.pharmacy_id,
+        'pharmacy_name': report.pharmacy.name if report.pharmacy_id else '',
+        'report_date': report.report_date.isoformat(),
+        'daily_sales': str(report.daily_sales),
+        'daily_expense': str(report.daily_expense),
+        'net': str(report.daily_sales - report.daily_expense),
+        'notes': report.notes,
+    }
+
+
+def _actor_name(user):
+    if not user or not user.is_authenticated:
+        return ''
+    return (user.get_full_name() or '').strip() or user.username
+
+
+class PharmacyViewSet(viewsets.ModelViewSet):
+    """Manage physical pharmacy locations (Pharmacy 1, Pharmacy 2, renameable; no delete)."""
+    queryset = Pharmacy.objects.all()
+    serializer_class = PharmacySerializer
+    permission_classes = [permissions.IsAuthenticated, IsPharmacyBranchAllowed]
+    pagination_class = None
+    http_method_names = ['get', 'post', 'put', 'patch', 'head', 'options']
+
+    def get_queryset(self):
+        qs = Pharmacy.objects.select_related('assigned_user').all()
+        role = get_user_role(self.request.user)
+        if not self.request.user.is_superuser and role == 'pharmacy':
+            return qs.filter(assigned_user=self.request.user, is_active=True)
+        if self.request.query_params.get('include_inactive') not in ('1', 'true', 'True'):
+            qs = qs.filter(is_active=True)
+        return qs
+
+    def get_object(self):
+        obj = get_object_or_404(Pharmacy.objects.select_related('assigned_user'), pk=self.kwargs['pk'])
+        role = get_user_role(self.request.user)
+        if not self.request.user.is_superuser and role == 'pharmacy':
+            if obj.assigned_user_id != self.request.user.id:
+                raise PermissionDenied('You can only access your own assigned pharmacy.')
+        return obj
+
+    def destroy(self, request, *args, **kwargs):
+        return Response({'detail': 'Deleting pharmacy locations is not permitted.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+
+class PharmacyDailyReportViewSet(viewsets.ModelViewSet):
+    """
+    Manual daily sales & expense reporting per pharmacy per Asia/Karachi date.
+    GET/POST /api/pharmacy/daily-reports/
+    GET/PATCH/PUT /api/pharmacy/daily-reports/{id}/
+    """
+    queryset = (
+        PharmacyDailyReport.objects
+        .select_related('pharmacy', 'submitted_by', 'updated_by')
+        .prefetch_related('audit_logs')
+        .all()
+    )
+    serializer_class = PharmacyDailyReportSerializer
+    permission_classes = [permissions.IsAuthenticated, IsPharmacyReportAllowed]
+    pagination_class = PharmacyDailyReportPagination
+    http_method_names = ['get', 'post', 'put', 'patch', 'head', 'options']
+
+    def _is_pharmacy_actor(self):
+        return not self.request.user.is_superuser and get_user_role(self.request.user) == 'pharmacy'
+
+    def _require_own_pharmacy(self):
+        branch = _get_user_pharmacy(self.request.user)
+        if branch is None:
+            raise PermissionDenied('No pharmacy is linked to this user account.')
+        return branch
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        pharmacy_id = self.request.query_params.get('pharmacy')
+        report_date = self.request.query_params.get('report_date')
+        date_from = self.request.query_params.get('date_from')
+        date_to = self.request.query_params.get('date_to')
+
+        if self._is_pharmacy_actor():
+            own_branch = self._require_own_pharmacy()
+            if pharmacy_id is not None and str(pharmacy_id).strip() != '' and str(pharmacy_id).strip() != str(own_branch.id):
+                raise PermissionDenied("You cannot view another pharmacy's reports.")
+            qs = qs.filter(pharmacy=own_branch)
+        elif pharmacy_id:
+            qs = qs.filter(pharmacy_id=pharmacy_id)
+
+        if report_date:
+            qs = qs.filter(report_date=report_date)
+        if date_from:
+            qs = qs.filter(report_date__gte=date_from)
+        if date_to:
+            qs = qs.filter(report_date__lte=date_to)
+        return qs
+
+    def get_object(self):
+        obj = get_object_or_404(
+            PharmacyDailyReport.objects.select_related('pharmacy', 'submitted_by', 'updated_by').prefetch_related('audit_logs'),
+            pk=self.kwargs['pk'],
+        )
+        if self._is_pharmacy_actor():
+            own_branch = self._require_own_pharmacy()
+            if obj.pharmacy_id != own_branch.id:
+                raise PermissionDenied("You cannot access another pharmacy's report.")
+        return obj
+
+    @transaction.atomic
+    def create(self, request, *args, **kwargs):
+        if self._is_pharmacy_actor():
+            own_branch = self._require_own_pharmacy()
+            raw_ph = request.data.get('pharmacy') if hasattr(request.data, 'get') else None
+            if raw_ph is not None and str(raw_ph).strip() != '':
+                try:
+                    if int(raw_ph) != own_branch.id:
+                        raise PermissionDenied("You can only submit reports for your own pharmacy.")
+                except (TypeError, ValueError):
+                    raise PermissionDenied("You can only submit reports for your own pharmacy.")
+
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        pharmacy = serializer.validated_data['pharmacy']
+        report_date = serializer.validated_data['report_date']
+
+        if self._is_pharmacy_actor():
+            own_branch = self._require_own_pharmacy()
+            if pharmacy.id != own_branch.id:
+                raise PermissionDenied("You can only submit reports for your own pharmacy.")
+
+        if PharmacyDailyReport.objects.filter(pharmacy=pharmacy, report_date=report_date).exists():
+            return Response(
+                {'detail': f'A daily report for {pharmacy.name} on {report_date} already exists. Edit the existing report instead.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        try:
+            report = serializer.save(
+                submitted_by=request.user,
+                updated_by=request.user,
+            )
+        except IntegrityError:
+            return Response(
+                {'detail': f'A daily report for {pharmacy.name} on {report_date} already exists. Edit the existing report instead.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        PharmacyDailyReportAudit.objects.create(
+            report=report,
+            action='created',
+            actor=request.user,
+            actor_name=_actor_name(request.user),
+            previous_values=None,
+            new_values=_snapshot_report(report),
+        )
+        headers = self.get_success_headers(serializer.data)
+        return Response(self.get_serializer(report).data, status=status.HTTP_201_CREATED, headers=headers)
+
+    @transaction.atomic
+    def update(self, request, *args, **kwargs):
+        partial = kwargs.pop('partial', False)
+        instance = self.get_object()
+        prev_snapshot = _snapshot_report(instance)
+
+        if self._is_pharmacy_actor():
+            own_branch = self._require_own_pharmacy()
+            today_pk = get_karachi_today()
+            yesterday_pk = today_pk - datetime.timedelta(days=1)
+            if instance.report_date < yesterday_pk:
+                raise PermissionDenied(
+                    'Pharmacy accounts may only edit reports for today or yesterday (Asia/Karachi).'
+                )
+            raw_ph = request.data.get('pharmacy') if hasattr(request.data, 'get') else None
+            if raw_ph is not None and str(raw_ph).strip() != '':
+                try:
+                    if int(raw_ph) != own_branch.id:
+                        raise PermissionDenied("You cannot move a report to another pharmacy.")
+                except (TypeError, ValueError):
+                    raise PermissionDenied("You cannot move a report to another pharmacy.")
+
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        next_pharmacy = serializer.validated_data.get('pharmacy', instance.pharmacy)
+        next_date = serializer.validated_data.get('report_date', instance.report_date)
+
+        if self._is_pharmacy_actor():
+            own_branch = self._require_own_pharmacy()
+            today_pk = get_karachi_today()
+            yesterday_pk = today_pk - datetime.timedelta(days=1)
+            if next_pharmacy.id != own_branch.id:
+                raise PermissionDenied("You cannot move a report to another pharmacy.")
+            if next_date < yesterday_pk:
+                raise PermissionDenied(
+                    'Pharmacy accounts may only edit reports for today or yesterday (Asia/Karachi).'
+                )
+
+        if (
+            PharmacyDailyReport.objects
+            .filter(pharmacy=next_pharmacy, report_date=next_date)
+            .exclude(pk=instance.pk)
+            .exists()
+        ):
+            return Response(
+                {'detail': f'A daily report for {next_pharmacy.name} on {next_date} already exists.'},
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        report = serializer.save(updated_by=request.user)
+        PharmacyDailyReportAudit.objects.create(
+            report=report,
+            action='updated',
+            actor=request.user,
+            actor_name=_actor_name(request.user),
+            previous_values=prev_snapshot,
+            new_values=_snapshot_report(report),
+        )
+        return Response(self.get_serializer(report).data)
+
+    def destroy(self, request, *args, **kwargs):
+        return Response({'detail': 'Deleting pharmacy daily reports is not permitted.'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)

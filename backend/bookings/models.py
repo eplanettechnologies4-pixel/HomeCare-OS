@@ -1,6 +1,7 @@
 from decimal import Decimal
 from django.db import models
 from django.contrib.auth.models import User
+from django.utils import timezone
 
 
 class ServiceType(models.TextChoices):
@@ -90,6 +91,23 @@ class GenderPreference(models.TextChoices):
     MALE = 'male', 'Male Staff Only'
 
 
+class CareType(models.TextChoices):
+    LONG_TERM = 'LONG_TERM', 'Long term'
+    SHORT_TERM = 'SHORT_TERM', 'Short term service'
+
+
+LONG_TERM_SERVICE_TYPES = ('long_term', 'long_term_admission')
+
+
+def infer_booking_care_type(service_type='', shift_frequency='', roster_assignment_id=None):
+    """Derive LONG_TERM vs SHORT_TERM from existing booking/roster attributes."""
+    st = (service_type or '').strip().lower()
+    freq = (shift_frequency or '').strip().lower()
+    if st in LONG_TERM_SERVICE_TYPES or freq == 'monthly' or roster_assignment_id is not None:
+        return CareType.LONG_TERM
+    return CareType.SHORT_TERM
+
+
 class Booking(models.Model):
     # Reference
     reference_code = models.CharField(max_length=30, unique=True, null=True, blank=True, verbose_name='Booking Reference')
@@ -133,11 +151,31 @@ class Booking(models.Model):
     transport_driver_name = models.CharField(max_length=150, blank=True, default='', verbose_name='Shift Transport Driver')
     transport_driver_phone = models.CharField(max_length=50, blank=True, default='', verbose_name='Shift Transport Phone')
     transport_pickup_time = models.CharField(max_length=50, blank=True, default='', verbose_name='Shift Pickup Time')
+    transport_needed = models.BooleanField(default=False, verbose_name='Transportation Needed')
+    transport_mode = models.CharField(
+        max_length=20,
+        choices=[
+            ('none', 'No Transport Needed'),
+            ('company_daily', 'By Company Daily'),
+            ('by_patient', 'By Patient'),
+        ],
+        default='none',
+        verbose_name='Transportation Mode',
+    )
+    transport_notes = models.CharField(max_length=255, blank=True, default='', verbose_name='Transportation Notes')
     handover_notes = models.TextField(blank=True, default='')
     break_minutes = models.IntegerField(default=0)
     shift_type = models.CharField(max_length=50, blank=True, default='')
     shift_end_time = models.DateTimeField(null=True, blank=True)
     service_type = models.CharField(max_length=30, choices=ServiceType.choices)
+    care_type = models.CharField(
+        max_length=20,
+        choices=CareType.choices,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text='Patient service classification: LONG_TERM vs SHORT_TERM',
+    )
     status = models.CharField(max_length=20, choices=BookingStatus.choices, default=BookingStatus.PENDING)
     payment_status = models.CharField(max_length=20, choices=PaymentStatus.choices, default=PaymentStatus.PENDING)
     payment_method = models.CharField(max_length=50, blank=True, default='cash_on_delivery')
@@ -200,13 +238,26 @@ class Booking(models.Model):
         ordering = ['-scheduled_time']
 
     def save(self, *args, **kwargs):
-        is_new = self.pk is None
+        if not self.care_type:
+            if self.roster_assignment_id is not None:
+                self.care_type = CareType.LONG_TERM
+            else:
+                self.care_type = infer_booking_care_type(
+                    self.service_type,
+                    self.shift_frequency,
+                    self.roster_assignment_id,
+                )
         super().save(*args, **kwargs)
         if not self.reference_code:
             from django.utils import timezone
             year = timezone.now().year
             self.reference_code = f"BK-{year}-{str(self.pk).zfill(4)}"
             Booking.objects.filter(pk=self.pk).update(reference_code=self.reference_code)
+        if self.care_type == CareType.LONG_TERM and self.patient_id and self.status != BookingStatus.CANCELLED:
+            from patients.models import Patient
+            Patient.objects.filter(pk=self.patient_id).exclude(care_type=CareType.LONG_TERM).update(
+                care_type=CareType.LONG_TERM
+            )
 
     def __str__(self):
         ref = self.reference_code or f"#{self.pk}"
@@ -222,6 +273,40 @@ class Booking(models.Model):
     @property
     def balance_due(self):
         return self.amount - self.amount_paid
+
+
+class ShortTermServiceNote(models.Model):
+    """Append-only service note recorded for a short-term booking."""
+
+    booking = models.ForeignKey(
+        Booking,
+        on_delete=models.PROTECT,
+        related_name='service_notes',
+    )
+    service_given = models.TextField()
+    item_or_medicine = models.TextField(blank=True, default='')
+    dose = models.TextField(blank=True, default='')
+    site_or_remarks = models.TextField(blank=True, default='')
+    performed_by = models.ForeignKey(
+        User,
+        on_delete=models.PROTECT,
+        related_name='short_term_service_notes',
+    )
+    performed_at = models.DateTimeField(default=timezone.now)
+    corrects = models.ForeignKey(
+        'self',
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name='corrections',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-performed_at', '-created_at']
+
+    def __str__(self):
+        return f"ServiceNote #{self.pk} for {self.booking}"
 
 
 class ServiceCatalogItem(models.Model):

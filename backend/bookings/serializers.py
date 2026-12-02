@@ -1,5 +1,6 @@
 from rest_framework import serializers
-from .models import Booking, ServiceCatalogItem
+from django.utils import timezone
+from .models import Booking, ServiceCatalogItem, ShortTermServiceNote
 from patients.serializers import PatientSummarySerializer
 from documents.signed_media import SignedMediaFileField
 from staff.serializers import StaffSummarySerializer
@@ -23,9 +24,16 @@ CATEGORY_DISPLAY_MAP = {
 
 
 class BookingListSerializer(serializers.ModelSerializer):
+    patient_id = serializers.IntegerField(read_only=True)
     patient_name = serializers.CharField(source='patient.full_name', read_only=True)
     patient_mr = serializers.CharField(source='patient.mr_number', read_only=True)
     patient_phone = serializers.CharField(source='patient.phone', read_only=True)
+    patient_care_type = serializers.CharField(source='patient.care_type', read_only=True)
+    patient_has_clinical_records = serializers.SerializerMethodField()
+    service_notes_count = serializers.SerializerMethodField()
+    visit_checkin_time = serializers.SerializerMethodField()
+    visit_checkout_time = serializers.SerializerMethodField()
+    visit_verified = serializers.SerializerMethodField()
     patient_source = serializers.CharField(source='patient.source', read_only=True)
     patient_source_display = serializers.CharField(source='patient.get_source_display', read_only=True)
     staff_name = serializers.CharField(source='assigned_staff.full_name', read_only=True)
@@ -37,6 +45,7 @@ class BookingListSerializer(serializers.ModelSerializer):
     supervisor_name = serializers.CharField(source='supervisor.full_name', read_only=True)
     buddy_staff_name = serializers.CharField(source='buddy_staff.full_name', read_only=True)
     service_type_display = serializers.CharField(source='get_service_type_display', read_only=True)
+    care_type_display = serializers.CharField(source='get_care_type_display', read_only=True)
     service_mode_display = serializers.CharField(source='get_service_mode_display', read_only=True)
     provider_level_display = serializers.CharField(source='get_provider_level_display', read_only=True)
     shift_role_display = serializers.CharField(source='get_shift_role_display', read_only=True)
@@ -45,6 +54,7 @@ class BookingListSerializer(serializers.ModelSerializer):
     shift_frequency_display = serializers.CharField(source='get_shift_frequency_display', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     payment_status_display = serializers.CharField(source='get_payment_status_display', read_only=True)
+    transport_mode_display = serializers.CharField(source='get_transport_mode_display', read_only=True)
 
     def get_staff_designation(self, obj):
         if not obj.assigned_staff:
@@ -60,17 +70,59 @@ class BookingListSerializer(serializers.ModelSerializer):
         spec = obj.backup_staff.specialization
         return f"{role} ({spec})" if spec else role
 
+    def get_patient_has_clinical_records(self, obj):
+        crmap = self.context.get('clinical_records_map')
+        if crmap is not None:
+            return bool(crmap.get(obj.patient_id))
+        from patients.scoping import get_clinical_records_map_for_patients
+        return bool(get_clinical_records_map_for_patients([obj.patient_id]).get(obj.patient_id))
+
+    def get_service_notes_count(self, obj):
+        cnt_map = self.context.get('service_notes_count_map')
+        if cnt_map is not None:
+            return int(cnt_map.get(obj.id, 0))
+        return obj.service_notes.count()
+
+    def _visit_info(self, obj):
+        vmap = self.context.get('visit_info_map')
+        if vmap is not None:
+            return vmap.get(obj.id)
+        nv = obj.nurse_visits.order_by('-checkin_time').first()
+        if not nv:
+            return None
+        return {
+            'checkin_time': nv.checkin_time.isoformat() if nv.checkin_time else None,
+            'checkout_time': nv.checkout_time.isoformat() if nv.checkout_time else None,
+            'checkin_verified': bool(nv.checkin_verified),
+        }
+
+    def get_visit_checkin_time(self, obj):
+        info = self._visit_info(obj)
+        return info['checkin_time'] if info else None
+
+    def get_visit_checkout_time(self, obj):
+        info = self._visit_info(obj)
+        return info['checkout_time'] if info else None
+
+    def get_visit_verified(self, obj):
+        info = self._visit_info(obj)
+        return info['checkin_verified'] if info else None
+
     class Meta:
         model = Booking
         fields = [
             'id', 'reference_code',
             # Patient Intake Required & Optional
-            'patient_name', 'patient_mr', 'patient_phone', 'patient_source', 'patient_source_display',
+            'patient_id', 'patient_name', 'patient_mr', 'patient_phone',
+            'patient_care_type', 'patient_has_clinical_records',
+            'service_notes_count', 'visit_checkin_time', 'visit_checkout_time', 'visit_verified',
+            'patient_source', 'patient_source_display',
             'patient_age', 'patient_dob',
             'emergency_contact_name', 'emergency_contact_phone', 'email',
             'address', 'latitude', 'longitude',
             'diagnosis', 'allergies', 'has_prescription', 'consult_doctor_needed',
             'service_type', 'service_type_display',
+            'care_type', 'care_type_display',
             'requested_item', 'service_mode', 'service_mode_display',
             'provider_level', 'provider_level_display', 'shift_role', 'shift_role_display',
             'rental_period', 'rental_period_display', 'estimated_price',
@@ -85,6 +137,7 @@ class BookingListSerializer(serializers.ModelSerializer):
             'supervisor', 'supervisor_name',
             'buddy_staff', 'buddy_staff_name',
             'transport_driver_name', 'transport_driver_phone', 'transport_pickup_time',
+            'transport_needed', 'transport_mode', 'transport_mode_display', 'transport_notes',
             'care_manager_name', 'clinical_requirements', 'assigned_on',
             'status', 'status_display',
             # Financials
@@ -146,6 +199,7 @@ class BookingDetailSerializer(serializers.ModelSerializer):
     duration_minutes = serializers.ReadOnlyField()
     balance_due = serializers.ReadOnlyField()
     service_type_display = serializers.CharField(source='get_service_type_display', read_only=True)
+    care_type_display = serializers.CharField(source='get_care_type_display', read_only=True)
     service_mode_display = serializers.CharField(source='get_service_mode_display', read_only=True)
     provider_level_display = serializers.CharField(source='get_provider_level_display', read_only=True)
     shift_role_display = serializers.CharField(source='get_shift_role_display', read_only=True)
@@ -154,6 +208,7 @@ class BookingDetailSerializer(serializers.ModelSerializer):
     shift_frequency_display = serializers.CharField(source='get_shift_frequency_display', read_only=True)
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     payment_status_display = serializers.CharField(source='get_payment_status_display', read_only=True)
+    transport_mode_display = serializers.CharField(source='get_transport_mode_display', read_only=True)
 
     class Meta:
         model = Booking
@@ -200,4 +255,41 @@ class PublicServiceCatalogItemSerializer(serializers.ModelSerializer):
 
     def get_category_display(self, obj):
         return CATEGORY_DISPLAY_MAP.get(obj.category, obj.category.replace('_', ' ').title())
+
+
+class ShortTermServiceNoteSerializer(serializers.ModelSerializer):
+    performed_by_name = serializers.SerializerMethodField()
+    booking_reference = serializers.CharField(source='booking.reference_code', read_only=True)
+
+    class Meta:
+        model = ShortTermServiceNote
+        fields = [
+            'id', 'booking', 'booking_reference', 'service_given', 'item_or_medicine',
+            'dose', 'site_or_remarks', 'performed_by', 'performed_by_name',
+            'performed_at', 'corrects', 'created_at',
+        ]
+        read_only_fields = ['id', 'booking', 'booking_reference', 'performed_by', 'performed_by_name', 'created_at']
+
+    def get_performed_by_name(self, obj):
+        if not obj.performed_by:
+            return ''
+        return obj.performed_by.get_full_name() or obj.performed_by.username
+
+    def validate_service_given(self, value):
+        cleaned = (value or '').strip()
+        if not cleaned:
+            raise serializers.ValidationError('service_given is required.')
+        return cleaned
+
+    def validate_performed_at(self, value):
+        if value and value > timezone.now():
+            raise serializers.ValidationError('performed_at cannot be in the future.')
+        return value
+
+    def validate_corrects(self, value):
+        booking = self.context.get('booking')
+        if value is not None and booking is not None and value.booking_id != booking.id:
+            raise serializers.ValidationError('corrects note must belong to the same booking.')
+        return value
+
 

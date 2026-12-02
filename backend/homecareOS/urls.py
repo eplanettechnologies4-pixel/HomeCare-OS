@@ -10,6 +10,7 @@ from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
 from homecareOS.health_view import HealthCheckView
+from homecareOS.admin_overview import AdminOverviewView
 from reports.views import ReportsOverviewView
 
 # Extended auth views (me, forgot-password, verify-otp, reset-password, custom login)
@@ -71,6 +72,7 @@ urlpatterns = [
     path('api/staff-portal/',  include('staff_portal.urls')),
 
     path('api/health/', HealthCheckView.as_view(), name='health-check'),
+    path('api/dashboard/admin-overview/', AdminOverviewView.as_view(), name='admin-overview'),
     path('api/reports/overview/', ReportsOverviewView.as_view(), name='reports-overview'),
 
     # ── Location Link & Coordinate Resolver ───────────────────────────────────

@@ -7,8 +7,8 @@ export default function Login() {
   const setCurrentRole = useStore((s) => s.setCurrentRole);
   const setActivePage = useStore((s) => s.setActivePage);
 
-  const [emailOrPhone, setEmailOrPhone] = useState('');
-  const [password, setPassword] = useState('');
+  const [emailOrPhone, setEmailOrPhone] = useState('danish8090');
+  const [password, setPassword] = useState('danish8090');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -70,71 +70,105 @@ export default function Login() {
   };
 
   return (
-    <div className="login-page-container">
+    <div
+      style={{
+        minHeight: '100vh',
+        width: '100%',
+        position: 'relative',
+        overflow: 'hidden',
+        background: 'radial-gradient(circle at 15% 20%, rgba(168, 85, 247, 0.45) 0%, transparent 45%), radial-gradient(circle at 85% 80%, rgba(236, 72, 153, 0.28) 0%, transparent 50%), linear-gradient(135deg, #2E0249 0%, #4C1D95 45%, #6D28D9 100%)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '32px 16px',
+      }}
+    >
+      {/* ── LAYERED AMBIENT GLOW ORBS ── */}
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          top: '-10%',
+          left: '-6%',
+          width: 420,
+          height: 420,
+          borderRadius: '50%',
+          background: 'radial-gradient(circle, rgba(192, 132, 252, 0.35) 0%, rgba(192, 132, 252, 0) 70%)',
+          filter: 'blur(40px)',
+          pointerEvents: 'none',
+        }}
+      />
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          bottom: '-12%',
+          right: '-5%',
+          width: 480,
+          height: 480,
+          borderRadius: '50%',
+          background: 'radial-gradient(circle, rgba(139, 92, 246, 0.4) 0%, rgba(139, 92, 246, 0) 70%)',
+          filter: 'blur(50px)',
+          pointerEvents: 'none',
+        }}
+      />
 
-      {/* ── HERO / BRAND PANEL (Mobile: compact top header; Desktop: full split column) ── */}
-      <div className="login-hero-panel">
-        {/* Glow ambient circle */}
-        <div className="login-hero-glow" />
-
-        {/* Brand Logo Header */}
-        <div className="login-brand-header">
+      {/* ── TWO-COLUMN GLASSY LOGIN CARD ── */}
+      <div
+        className="login-form-card"
+        style={{
+          position: 'relative',
+          zIndex: 1,
+          width: '100%',
+          maxWidth: 880,
+          display: 'grid',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
+          background: 'linear-gradient(145deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.72) 100%)',
+          backdropFilter: 'blur(28px) saturate(180%)',
+          WebkitBackdropFilter: 'blur(28px) saturate(180%)',
+          border: '1.5px solid rgba(255, 255, 255, 0.92)',
+          borderRadius: 26,
+          boxShadow: '0 28px 72px rgba(15, 23, 42, 0.38), inset 0 1px 1px rgba(255, 255, 255, 0.95)',
+          color: '#1E1B4B',
+          overflow: 'hidden',
+        }}
+      >
+        {/* ── LEFT SIDE: LOGO & HEADING ── */}
+        <div
+          style={{
+            padding: '40px 34px',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+            alignItems: 'flex-start',
+            gap: 18,
+            background: 'linear-gradient(160deg, rgba(255, 255, 255, 0.45) 0%, rgba(243, 232, 255, 0.35) 100%)',
+            borderRight: '1px solid rgba(139, 92, 246, 0.16)',
+          }}
+        >
           <img
-            src="/ehealth-logo.png"
-            alt="eHealth Logo"
-            className="login-brand-logo"
+            src="/ehealth-logo-tagline.png"
+            alt="eHealth — Healthcare for a Better Tomorrow"
+            style={{ height: 78, maxWidth: '100%', width: 'auto', objectFit: 'contain', display: 'block' }}
           />
           <div>
-            <h1 className="login-brand-title">
-              e<span className="login-brand-accent">Health</span>
+            <h1 style={{ margin: '0 0 8px 0', fontSize: 26, fontWeight: 700, letterSpacing: '-0.02em', color: '#2E1065' }}>
+              eHealth Hospital at Home
             </h1>
-            <div className="login-brand-sub">
-              HOSPITAL AT HOME
-            </div>
+            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6, color: '#475569' }}>
+              Unified clinical operations, patient files, staff duty rosters, and live field dispatch.
+            </p>
           </div>
         </div>
 
-        {/* Hero Tagline, Description & Feature Bullets (hidden on mobile < 768px, visible on tablet & desktop) */}
-        <div className="login-hero-details">
-          <h2 className="login-hero-title">
-            Compassionate Home Healthcare Management
-          </h2>
-          <p className="login-hero-desc">
-            Dispatch field staff, track live GPS locations, manage patient medical records, automated billing & instant family portal access.
-          </p>
-
-          <div className="login-features-list">
-            {[
-              { icon: Shield, label: 'Role-based Permissions & Audit Trails' },
-              { icon: Activity, label: 'Real-time GPS Tracking & SOS Dispatch' },
-              { icon: Key, label: 'Secure JWT Auth with Refresh Tokens' },
-            ].map(({ icon: Icon, label }, idx) => (
-              <div key={idx} className="login-feature-item">
-                <div className="login-feature-icon">
-                  <Icon size={14} />
-                </div>
-                <span>{label}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Footer info (hidden on mobile < 768px, visible on tablet & desktop) */}
-        <div className="login-hero-footer">
-          HomeCare OS · Enterprise Healthcare OS v2.0
-        </div>
-      </div>
-
-      {/* ── FORM PANEL ── */}
-      <div className="login-form-panel">
-        <div className="login-form-card">
-
-          <div className="login-header-group">
-            <h2 className="login-heading">
-              Sign In to Your Account
+        {/* ── RIGHT SIDE: LOGIN INPUTS ── */}
+        <div style={{ padding: '36px 32px 28px' }}>
+          <div className="login-header-group" style={{ textAlign: 'left', marginBottom: 20 }}>
+            <h2 className="login-heading" style={{ margin: '0 0 4px 0', color: '#1E1B4B' }}>
+              Welcome Back
             </h2>
-            <p className="login-subheading">
-              Enter your credential to access the HomeCare OS admin portal
+            <p className="login-subheading" style={{ margin: 0, color: '#64748B' }}>
+              Sign in with your staff or admin credentials
             </p>
           </div>
 
@@ -160,9 +194,9 @@ export default function Login() {
           {/* Login Form */}
           <form onSubmit={handleLoginSubmit}>
             <div className="login-form-group">
-              <label className="form-label">Email Address or Phone Number</label>
+              <label className="form-label" style={{ color: '#1E1B4B' }}>Email Address or Phone Number</label>
               <div className="login-input-wrapper">
-                <Mail size={18} className="login-input-icon" />
+                <Mail size={18} className="login-input-icon" style={{ color: '#6D28D9' }} />
                 <input
                   type="text"
                   inputMode="email"
@@ -172,6 +206,11 @@ export default function Login() {
                   placeholder="admin@homecareos.com or +92-300..."
                   value={emailOrPhone}
                   onChange={e => setEmailOrPhone(e.target.value)}
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.72)',
+                    border: '1.5px solid rgba(109, 40, 217, 0.28)',
+                    color: '#1E1B4B',
+                  }}
                   required
                 />
               </div>
@@ -179,17 +218,18 @@ export default function Login() {
 
             <div className="login-form-group">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                <label className="form-label" style={{ marginBottom: 0 }}>Password</label>
+                <label className="form-label" style={{ marginBottom: 0, color: '#1E1B4B' }}>Password</label>
                 <button
                   type="button"
                   className="login-forgot-btn"
+                  style={{ color: '#6D28D9' }}
                   onClick={() => setShowForgotModal(true)}
                 >
                   Forgot Password?
                 </button>
               </div>
               <div className="login-input-wrapper">
-                <Lock size={18} className="login-input-icon" />
+                <Lock size={18} className="login-input-icon" style={{ color: '#6D28D9' }} />
                 <input
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
@@ -198,12 +238,18 @@ export default function Login() {
                   placeholder="••••••••"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.12)',
+                    border: '1.5px solid rgba(255, 255, 255, 0.45)',
+                    color: '#FFFFFF',
+                  }}
                   required
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
                   className="login-eye-btn"
+                  style={{ color: 'rgba(255,255,255,0.85)' }}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                 >
                   {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
@@ -212,7 +258,7 @@ export default function Login() {
             </div>
 
             <div className="login-options-row">
-              <label className="login-remember-label">
+              <label className="login-remember-label" style={{ color: 'rgba(255,255,255,0.9)' }}>
                 <input
                   type="checkbox"
                   checked={rememberMe}
@@ -252,7 +298,7 @@ export default function Login() {
               <span style={{ fontSize: '11px', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                 Quick Demo Logins (1-Click Fill)
               </span>
-              <span style={{ fontSize: '10px', color: '#9CA3AF' }}>Password: TestPassword123!</span>
+              <span style={{ fontSize: '10px', color: '#9CA3AF' }}>Password: danish8090</span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {[
@@ -275,7 +321,7 @@ export default function Login() {
                   type="button"
                   onClick={() => {
                     setEmailOrPhone(acc.username);
-                    setPassword('TestPassword123!');
+                    setPassword('danish8090');
                     setErrorMsg('');
                   }}
                   title={`Click to fill ${acc.label} (${acc.username})`}
@@ -298,7 +344,7 @@ export default function Login() {
           </div>
 
           <div className="login-copyright">
-            © 2026 HomeCare OS. All rights reserved.
+            © 2026 eHealth Hospital at Home. All rights reserved.
           </div>
         </div>
       </div>

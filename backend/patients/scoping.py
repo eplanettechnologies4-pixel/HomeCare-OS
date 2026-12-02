@@ -367,3 +367,78 @@ def can_view_psychotherapy_note(user, note):
     # All other roles (nurse, physio, speech, non-assigned care manager, non-treating doctor) are denied
     return False
 
+
+from rest_framework.exceptions import APIException
+
+
+class ShortTermNoFileException(APIException):
+    status_code = 403
+    default_detail = 'Short-term service patients do not have a Patient File.'
+    default_code = 'short_term_no_file'
+
+
+def enforce_long_term_patient_file_write(patient):
+    """
+    Blocks create/update on Patient File clinical endpoints for SHORT_TERM patients
+    when settings.SHORT_TERM_PATIENT_FILE_BLOCKED is True.
+    """
+    if not getattr(settings, 'SHORT_TERM_PATIENT_FILE_BLOCKED', True):
+        return
+    if patient is None:
+        return
+    if not hasattr(patient, 'care_type'):
+        from patients.models import Patient
+        patient = Patient.objects.filter(pk=patient).only('id', 'care_type').first()
+    if patient is not None and getattr(patient, 'care_type', None) == 'SHORT_TERM':
+        raise ShortTermNoFileException(detail={
+            'code': 'short_term_no_file',
+            'error': 'short_term_no_file',
+            'detail': 'Short-term service patients do not have a Patient File. Use short-term service notes instead, or admit the patient as long-term.',
+        })
+
+
+def get_clinical_records_map_for_patients(patient_ids):
+    """
+    Returns {patient_id: [source_label, ...]} for patients that already have any
+    clinical/file rows (used for flagging backfilled SHORT_TERM patients and reporting).
+    """
+    ids = [pid for pid in set(patient_ids or []) if pid is not None]
+    if not ids:
+        return {}
+
+    from patients.models import (
+        VitalSign, NurseNote, Prescription, LabResult, MARAdministration,
+        DoctorNote, PhysioNote, TherapyNote, ClinicalConsent,
+        PatientActiveComplaint, ScheduledItem, DailyReport, ShiftHandoverNote,
+    )
+    from documents.models import Document
+
+    sources = [
+        ('VitalSign', VitalSign, 'patient_id'),
+        ('NurseNote', NurseNote, 'patient_id'),
+        ('Prescription', Prescription, 'patient_id'),
+        ('LabResult', LabResult, 'patient_id'),
+        ('MARAdministration', MARAdministration, 'prescription__patient_id'),
+        ('DoctorNote', DoctorNote, 'patient_id'),
+        ('PhysioNote', PhysioNote, 'patient_id'),
+        ('TherapyNote', TherapyNote, 'patient_id'),
+        ('ClinicalConsent', ClinicalConsent, 'patient_id'),
+        ('PatientActiveComplaint', PatientActiveComplaint, 'patient_id'),
+        ('ScheduledItem', ScheduledItem, 'patient_id'),
+        ('DailyReport', DailyReport, 'patient_id'),
+        ('ShiftHandoverNote', ShiftHandoverNote, 'patient_id'),
+    ]
+
+    result = {}
+    for label, model_cls, lookup_field in sources:
+        matched_ids = model_cls.objects.filter(**{f'{lookup_field}__in': ids}).values_list(lookup_field, flat=True).distinct()
+        for pid in matched_ids:
+            result.setdefault(pid, []).append(label)
+
+    doc_pids = Document.objects.filter(owner_type='patient', patient_id__in=ids).values_list('patient_id', flat=True).distinct()
+    for pid in doc_pids:
+        result.setdefault(pid, []).append('Document')
+
+    return result
+
+

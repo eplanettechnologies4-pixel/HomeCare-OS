@@ -15,6 +15,7 @@ const Overview            = lazy(() => import('./pages/Overview'));
 const LiveTracking        = lazy(() => import('./pages/LiveTracking'));
 const Bookings            = lazy(() => import('./pages/Bookings'));
 const Staff               = lazy(() => import('./pages/Staff'));
+const StaffDuties         = lazy(() => import('./pages/StaffDuties'));
 const Patients            = lazy(() => import('./pages/Patients'));
 const Patient360          = lazy(() => import('./pages/Patient360'));
 const Therapy             = lazy(() => import('./pages/Therapy'));
@@ -28,6 +29,8 @@ const UserManagement      = lazy(() => import('./pages/UserManagement'));
 const LMS                 = lazy(() => import('./pages/LMS'));
 const MyTrainings         = lazy(() => import('./pages/MyTrainings'));
 const Pharmacy            = lazy(() => import('./pages/Pharmacy'));
+const PharmacyReports     = lazy(() => import('./pages/PharmacyReports'));
+const PharmacyDailyReport = lazy(() => import('./pages/PharmacyDailyReport'));
 const Equipment           = lazy(() => import('./pages/Equipment'));
 const LabOrders           = lazy(() => import('./pages/LabOrders'));
 const FormBuilder         = lazy(() => import('./pages/FormBuilder'));
@@ -62,10 +65,13 @@ const PAGE_META = {
   'bookings':       { title: 'Bookings',            subtitle: 'Manage all patient visit bookings' },
   'live-tracking':  { title: 'Live Tracking',       subtitle: 'Real-time field staff GPS tracking' },
   'staff':          { title: 'Staff',               subtitle: 'Staff directory, roster and attendance' },
+  'staff-duties':   { title: 'Staff Duties',        subtitle: 'Search patient, auto-load details & assign weekly/monthly roster or shift' },
   'patients':       { title: 'Patients (EMR)',      subtitle: 'Electronic medical records' },
   'patient-360':    { title: 'Patient 360° Profile',subtitle: 'Comprehensive medical record & history' },
   'therapy':        { title: 'Therapy Services',    subtitle: 'Physio, Speech, Psychology, Dietetics' },
   'pharmacy':       { title: 'Pharmacy Orders',     subtitle: 'Medicine ordering, Rx verification & delivery tracking' },
+  'pharmacy-reports': { title: 'Pharmacy Reports',  subtitle: 'Daily, weekly, monthly & all-time pharmacy financial summaries' },
+  'pharmacy-daily-report': { title: 'Daily Report', subtitle: 'Pharmacy daily sales and expense submission' },
   'equipment':      { title: 'Equipment Rentals',   subtitle: 'Hospital equipment leasing, delivery & deposit refunds' },
   'lab-orders':     { title: 'Diagnostic Lab Orders',subtitle: 'At-home sample collection, phlebotomy & digital reports' },
   'forms':          { title: 'Form Builder',        subtitle: 'Dynamic forms, custom clinical intakes & surveys' },
@@ -98,10 +104,13 @@ const PAGE_COMPONENTS = {
   'bookings':       Bookings,
   'live-tracking':  LiveTracking,
   'staff':          Staff,
+  'staff-duties':   StaffDuties,
   'patients':       Patients,
   'patient-360':    Patient360,
   'therapy':        Therapy,
   'pharmacy':       Pharmacy,
+  'pharmacy-reports': PharmacyReports,
+  'pharmacy-daily-report': PharmacyDailyReport,
   'equipment':      Equipment,
   'lab-orders':     LabOrders,
   'forms':          FormBuilder,
@@ -151,13 +160,17 @@ export default function App() {
   }, []);
 
   React.useEffect(() => {
-    if (isAuthenticated && !isClinicianRole(currentRole)) {
+    if (isAuthenticated && !isClinicianRole(currentRole) && currentRole !== 'pharmacy') {
       fetchAllData();
     }
   }, [isAuthenticated, currentRole, fetchAllData]);
 
-  // Route guard: if a nurse attempts to open admin LMS directly, redirect to My Trainings
+  // Route guard: redirect restricted roles to their dedicated screens
   React.useEffect(() => {
+    if (currentRole === 'pharmacy' && activePage !== 'pharmacy-daily-report') {
+      useStore.getState().setActivePage('pharmacy-daily-report');
+      return;
+    }
     if (currentRole === 'nurse' && activePage === 'lms') {
       useStore.getState().setActivePage('my-trainings');
     }
@@ -224,9 +237,11 @@ export default function App() {
   const clinician = isClinicianRole(currentRole);
   const clinicianConfig = clinician ? getClinicianConfig(currentRole) : null;
   const isNurse = normalizeRole(currentRole) === 'nurse';
-  const isSupportOrFamilyRole = ['accountant', 'crm_executive', 'patient_family'].includes(currentRole);
+  const isSupportOrFamilyRole = ['accountant', 'crm_executive', 'patient_family', 'pharmacy'].includes(currentRole);
   const isTrainee = currentUser?.lifecycle_stage === 'trainee';
-  const isAllowed = isTrainee
+  const isAllowed = currentRole === 'pharmacy'
+    ? activePage === 'pharmacy-daily-report'
+    : isTrainee
     ? ['overview', 'my-onboarding'].includes(activePage)
     : (
         isSuperAdmin ||

@@ -14,6 +14,7 @@ import useStore from '../store/useStore';
 import StaffIdCard from '../components/StaffIdCard';
 import { ROLE_CONFIG } from '../data/mockData';
 import MiniMap from '../components/MiniMap';
+import AdminOverview from '../components/AdminOverview';
 import { format } from 'date-fns';
 
 // ── Mini SVG Sparkline for Stat Cards ──────────────────────────────────────────
@@ -122,14 +123,18 @@ export default function Overview() {
   const staff         = useStore((s) => s.staff);
   const fetchAllData  = useStore((s) => s.fetchAllData);
 
+  const isAdminOverviewRole = currentRole === 'super_admin' || currentRole === 'admin';
+
   // Time range selector for operations & revenue trend chart
   const [timeRange, setTimeRange] = useState('28d'); // '7d' | '28d' | '90d'
   // Primary chart presentation mode
   const [chartMode, setChartMode] = useState('trajectory'); // 'trajectory' | 'hourly' | 'benchmark'
 
   useEffect(() => {
-    fetchAllData();
-  }, [fetchAllData]);
+    if (!isAdminOverviewRole) {
+      fetchAllData();
+    }
+  }, [fetchAllData, isAdminOverviewRole]);
 
   const roleLabel = ROLE_CONFIG[currentRole]?.label || 'User';
   const userName  = currentUser?.full_name || roleLabel;
@@ -278,8 +283,10 @@ export default function Overview() {
         </div>
       </div>
 
-      {/* ── 1. NURSE FOCUSED DASHBOARD ──────────────────────────────────────── */}
-      {canSeeNurseSelf ? (
+      {/* ── 0. SUPER ADMIN / ADMIN PLAIN REPORT OVERVIEW ──────────────────── */}
+      {isAdminOverviewRole ? (
+        <AdminOverview />
+      ) : canSeeNurseSelf ? (
         <div>
           <div className="grid-stats mb-6">
             <StatCard

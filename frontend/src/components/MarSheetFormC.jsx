@@ -87,7 +87,7 @@ export default function MarSheetFormC({ patient, isReadOnly = false }) {
               FORM C — DRUG ADMINISTRATION RECORD (MAR SHEET & PRN MEDS)
             </span>
             <h3 style={{ fontFamily: 'var(--font-heading)', margin: '4px 0 0', color: 'var(--teal-800)', fontSize: '1.25rem' }}>
-              South East Hospital / Medication Chart
+              eHealth Hospital at Home / Medication Chart
             </h3>
           </div>
           <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>

@@ -567,18 +567,19 @@ export const DAILY_REPORTS = [
 ];
 
 export const ROLE_CONFIG = {
-  super_admin:     { label: 'Super Admin',     nav: ['overview', 'bookings', 'live-tracking', 'staff', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'equipment', 'lab-orders', 'forms', 'admin-hr', 'accounts', 'billing', 'crm', 'lms', 'reports', 'analytics', 'users'] },
-  admin:           { label: 'Admin',           nav: ['overview', 'bookings', 'live-tracking', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'equipment', 'lab-orders', 'forms', 'admin-hr', 'crm', 'lms', 'reports', 'analytics'] },
-  branch_manager:  { label: 'Branch Manager',  nav: ['overview', 'bookings', 'live-tracking', 'patients', 'patient-file', 'patient-360', 'pharmacy', 'equipment', 'lab-orders', 'lms', 'reports', 'analytics'] },
-  care_manager:    { label: 'Care Manager',    nav: ['overview', 'bookings', 'live-tracking', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'equipment', 'lab-orders'] },
+  super_admin:     { label: 'Super Admin',     nav: ['overview', 'bookings', 'live-tracking', 'staff', 'staff-duties', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'pharmacy-reports', 'equipment', 'lab-orders', 'forms', 'admin-hr', 'accounts', 'billing', 'crm', 'lms', 'reports', 'analytics', 'users'] },
+  admin:           { label: 'Admin',           nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'pharmacy-reports', 'equipment', 'lab-orders', 'forms', 'admin-hr', 'crm', 'lms', 'reports', 'analytics'] },
+  branch_manager:  { label: 'Branch Manager',  nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-file', 'patient-360', 'pharmacy', 'equipment', 'lab-orders', 'lms', 'reports', 'analytics'] },
+  care_manager:    { label: 'Care Manager',    nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'equipment', 'lab-orders'] },
   doctor:          { label: 'Doctor',          nav: ['overview', 'patient-file', 'patient-chart', 'pharmacy', 'equipment', 'lab-orders', 'my-docs', 'my-timesheet', 'leave-application', 'company-policies', 'call-help'] },
   physiotherapist: { label: 'Physiotherapist', nav: ['overview', 'patient-file', 'patient-chart', 'pharmacy', 'equipment', 'my-docs', 'my-timesheet', 'leave-application', 'company-policies', 'call-help'] },
   speech_therapist:{ label: 'Speech Therapist',nav: ['overview', 'patient-file', 'patient-chart', 'pharmacy', 'equipment', 'my-docs', 'my-timesheet', 'leave-application', 'company-policies', 'call-help'] },
   psychotherapist: { label: 'Psychotherapist', nav: ['overview', 'patient-file', 'patient-chart', 'pharmacy', 'equipment', 'my-docs', 'my-timesheet', 'leave-application', 'company-policies', 'call-help'] },
   nurse:           { label: 'Nurse',           nav: ['overview', 'patient-file', 'nurse-patient-detail', 'patient-chart', 'my-docs', 'my-reviews', 'my-trainings', 'my-complaints', 'call-help', 'leave-application', 'permission', 'resignation', 'my-timesheet', 'company-policies', 'bookings', 'live-tracking', 'patients', 'patient-360', 'pharmacy', 'equipment', 'lab-orders'] },
   dietician:       { label: 'Dietician',       nav: ['overview', 'patient-file', 'patient-chart', 'pharmacy', 'equipment', 'my-docs', 'my-timesheet', 'leave-application', 'company-policies', 'call-help'] },
-  accountant:      { label: 'Accountant',      nav: ['overview', 'accounts', 'billing', 'reports', 'analytics'] },
+  accountant:      { label: 'Accountant',      nav: ['overview', 'accounts', 'billing', 'pharmacy-reports', 'reports', 'analytics'] },
   crm_executive:   { label: 'CRM Executive',   nav: ['overview', 'crm', 'reports', 'analytics'] },
+  pharmacy:        { label: 'Pharmacy',        nav: ['pharmacy-daily-report'] },
   patient_family:  { label: 'Patient / Family',nav: ['family-portal'] },
 };
 

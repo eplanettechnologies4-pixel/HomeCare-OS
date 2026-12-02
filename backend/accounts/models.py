@@ -22,6 +22,7 @@ class UserRole(models.TextChoices):
     NURSE          = 'nurse',          'Nurse / Doctor'
     ACCOUNTANT     = 'accountant',     'Accountant'
     CRM_EXECUTIVE  = 'crm_executive',  'CRM Executive'
+    PHARMACY       = 'pharmacy',       'Pharmacy'
     PATIENT_FAMILY = 'patient_family', 'Patient / Family'
 
 
