@@ -375,6 +375,8 @@ export default function NurseVisitBanner({
               borderRadius: '14px',
               maxWidth: '440px',
               width: '100%',
+              maxHeight: '90vh',
+              overflowY: 'auto',
               padding: '20px',
               boxShadow: '0 20px 40px rgba(0,0,0,0.2)',
             }}

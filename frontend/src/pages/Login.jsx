@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, Mail, Shield, AlertCircle, CheckCircle, X, Key, Activity, Smartphone } from 'lucide-react';
+import {
+  Eye, EyeOff, Lock, Mail, Shield, AlertCircle, CheckCircle, X, Key, Activity, Smartphone,
+  ShieldCheck, Zap, HeartPulse, Sparkles, UserCheck, Stethoscope, Users, Building2, Brain, Apple, Calculator, Briefcase, Home
+} from 'lucide-react';
 import useStore from '../store/useStore';
 
 export default function Login() {
@@ -75,99 +78,292 @@ export default function Login() {
         minHeight: '100vh',
         width: '100%',
         position: 'relative',
-        overflow: 'hidden',
-        background: 'radial-gradient(circle at 15% 20%, rgba(168, 85, 247, 0.45) 0%, transparent 45%), radial-gradient(circle at 85% 80%, rgba(236, 72, 153, 0.28) 0%, transparent 50%), linear-gradient(135deg, #2E0249 0%, #4C1D95 45%, #6D28D9 100%)',
+        background: 'radial-gradient(circle at 18% 18%, rgba(167, 139, 250, 0.38) 0%, transparent 45%), radial-gradient(circle at 82% 82%, rgba(237, 229, 255, 0.22) 0%, transparent 48%), linear-gradient(135deg, #4C1D95 0%, #5B21B6 48%, #6D28D9 100%)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '32px 16px',
+        padding: '24px 16px',
+        overflowX: 'hidden',
       }}
     >
-      {/* ── LAYERED AMBIENT GLOW ORBS ── */}
+      {/* Subtle abstract purple wave & soft lighting */}
       <div
         aria-hidden="true"
         style={{
           position: 'absolute',
-          top: '-10%',
-          left: '-6%',
-          width: 420,
-          height: 420,
-          borderRadius: '50%',
-          background: 'radial-gradient(circle, rgba(192, 132, 252, 0.35) 0%, rgba(192, 132, 252, 0) 70%)',
-          filter: 'blur(40px)',
+          inset: 0,
+          background: 'radial-gradient(ellipse at 50% 0%, rgba(237, 229, 255, 0.16) 0%, transparent 60%)',
           pointerEvents: 'none',
         }}
       />
-      <div
-        aria-hidden="true"
-        style={{
-          position: 'absolute',
-          bottom: '-12%',
-          right: '-5%',
-          width: 480,
-          height: 480,
-          borderRadius: '50%',
-          background: 'radial-gradient(circle, rgba(139, 92, 246, 0.4) 0%, rgba(139, 92, 246, 0) 70%)',
-          filter: 'blur(50px)',
-          pointerEvents: 'none',
-        }}
-      />
+      <style>{`
+        .eh-login-shell {
+          position: relative;
+          z-index: 1;
+          width: 100%;
+          max-width: 1180px;
+          display: grid;
+          grid-template-columns: 1.12fr 0.95fr;
+          background: #FFFFFF;
+          border-radius: 28px;
+          border: 1px solid rgba(237, 229, 255, 0.7);
+          box-shadow: 0 28px 72px rgba(30, 10, 69, 0.42);
+          overflow: hidden;
+        }
+        @media (max-width: 960px) {
+          .eh-login-shell {
+            grid-template-columns: 1fr;
+            max-width: 560px;
+          }
+          .eh-login-left {
+            padding: 28px 24px !important;
+          }
+          .eh-login-right {
+            padding: 28px 24px !important;
+          }
+        }
+        .eh-login-input {
+          width: 100%;
+          padding: 12px 14px 12px 42px;
+          border-radius: 12px;
+          border: 1.5px solid #7C3AED;
+          background: #FFFFFF;
+          color: #5B21B6;
+          -webkit-text-fill-color: #5B21B6;
+          caret-color: #7C3AED;
+          font-size: 0.92rem;
+          font-weight: 500;
+          outline: none;
+          transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+        }
+        .eh-login-input::placeholder {
+          color: #A78BFA;
+          -webkit-text-fill-color: #A78BFA;
+        }
+        .eh-login-input::selection,
+        .eh-login-input::-moz-selection {
+          background: #EDE5FF !important;
+          color: #5B21B6 !important;
+          -webkit-text-fill-color: #5B21B6 !important;
+        }
+        .eh-login-input:-webkit-autofill,
+        .eh-login-input:-webkit-autofill:hover,
+        .eh-login-input:-webkit-autofill:focus {
+          -webkit-text-fill-color: #5B21B6 !important;
+          -webkit-box-shadow: 0 0 0px 1000px #FFFFFF inset !important;
+          transition: background-color 5000s ease-in-out 0s;
+        }
+        .eh-login-input:focus {
+          border-color: #5B21B6;
+          background: #FFFFFF;
+          box-shadow: 0 0 0 4px rgba(124, 58, 237, 0.18);
+        }
+        .eh-login-btn {
+          width: 100%;
+          padding: 13px 18px;
+          border: none;
+          border-radius: 12px;
+          background: linear-gradient(135deg, #5B21B6 0%, #7C3AED 100%);
+          color: #FFFFFF;
+          font-size: 0.95rem;
+          font-weight: 700;
+          cursor: pointer;
+          box-shadow: 0 10px 24px rgba(91, 33, 182, 0.3);
+          transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease, opacity 0.15s ease;
+        }
+        .eh-login-btn:hover:not(:disabled) {
+          transform: translateY(-1px);
+          background: linear-gradient(135deg, #4C1D95 0%, #6D28D9 100%);
+          box-shadow: 0 14px 28px rgba(76, 29, 149, 0.38);
+        }
+        .eh-login-btn:disabled {
+          opacity: 0.7;
+          cursor: not-allowed;
+        }
+        .eh-demo-btn {
+          font-size: 11px;
+          font-weight: 600;
+          padding: 5px 10px;
+          border-radius: 8px;
+          color: #5B21B6;
+          background: #F8F6FF;
+          border: 1px solid #A78BFA;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          transition: all 0.15s ease;
+        }
+        .eh-demo-btn:hover {
+          background: #EDE5FF;
+          border-color: #7C3AED;
+          transform: translateY(-1px);
+        }
+      `}</style>
 
-      {/* ── TWO-COLUMN GLASSY LOGIN CARD ── */}
-      <div
-        className="login-form-card"
-        style={{
-          position: 'relative',
-          zIndex: 1,
-          width: '100%',
-          maxWidth: 880,
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))',
-          background: 'linear-gradient(145deg, rgba(255, 255, 255, 0.86) 0%, rgba(255, 255, 255, 0.72) 100%)',
-          backdropFilter: 'blur(28px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(28px) saturate(180%)',
-          border: '1.5px solid rgba(255, 255, 255, 0.92)',
-          borderRadius: 26,
-          boxShadow: '0 28px 72px rgba(15, 23, 42, 0.38), inset 0 1px 1px rgba(255, 255, 255, 0.95)',
-          color: '#1E1B4B',
-          overflow: 'hidden',
-        }}
-      >
-        {/* ── LEFT SIDE: LOGO & HEADING ── */}
+      <div className="eh-login-shell">
+        {/* ── LEFT SECTION: BRANDING AREA ── */}
         <div
+          className="eh-login-left"
           style={{
-            padding: '40px 34px',
+            position: 'relative',
+            padding: '36px 36px 28px',
+            background: 'linear-gradient(160deg, #FFFFFF 0%, #F8F6FF 52%, #EDE5FF 100%)',
             display: 'flex',
             flexDirection: 'column',
-            justifyContent: 'center',
-            alignItems: 'flex-start',
+            justifyContent: 'space-between',
             gap: 18,
-            background: 'linear-gradient(160deg, rgba(255, 255, 255, 0.45) 0%, rgba(243, 232, 255, 0.35) 100%)',
-            borderRight: '1px solid rgba(139, 92, 246, 0.16)',
+            overflow: 'hidden',
+            borderRight: '1px solid #EDE5FF',
           }}
         >
+          {/* Hospital PNG clearly visible, positioned higher at bottom-left behind doctor & feature cards */}
           <img
-            src="/ehealth-logo-tagline.png"
-            alt="eHealth — Healthcare for a Better Tomorrow"
-            style={{ height: 78, maxWidth: '100%', width: 'auto', objectFit: 'contain', display: 'block' }}
+            src="/hospital.png"
+            alt="eHealth Hospital Facility"
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              left: 0,
+              bottom: 72,
+              width: 310,
+              maxWidth: '62%',
+              height: 'auto',
+              objectFit: 'contain',
+              opacity: 0.42,
+              pointerEvents: 'none',
+              zIndex: 0,
+            }}
           />
-          <div>
-            <h1 style={{ margin: '0 0 8px 0', fontSize: 26, fontWeight: 700, letterSpacing: '-0.02em', color: '#2E1065' }}>
+
+          {/* Subtle decorative lavender circle */}
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              top: -60,
+              right: -60,
+              width: 240,
+              height: 240,
+              borderRadius: '50%',
+              background: 'radial-gradient(circle, rgba(167, 139, 250, 0.22) 0%, rgba(167, 139, 250, 0) 70%)',
+              pointerEvents: 'none',
+            }}
+          />
+
+          {/* Top-left original eHealth logo + Heading */}
+          <div style={{ position: 'relative', zIndex: 2 }}>
+            <img
+              src="/ehealth-logo-tagline.png"
+              alt="eHealth — Healthcare for a Better Tomorrow"
+              style={{ height: 54, maxWidth: '100%', width: 'auto', objectFit: 'contain', display: 'block', marginBottom: 14 }}
+            />
+            <h1 style={{ margin: '0 0 8px 0', fontSize: 'clamp(1.5rem, 2.3vw, 1.95rem)', fontWeight: 800, color: '#2E1065', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
               eHealth Hospital at Home
             </h1>
-            <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6, color: '#475569' }}>
+            <p style={{ margin: 0, fontSize: '0.92rem', lineHeight: 1.55, color: '#5B4B80', maxWidth: 460 }}>
               Unified clinical operations, patient files, staff duty rosters, and live field dispatch.
             </p>
           </div>
+
+          {/* Main Hero Visual: Large Prominent Transparent Doctor PNG positioned right & closer to bottom */}
+          <div
+            style={{
+              position: 'relative',
+              zIndex: 2,
+              flex: 1,
+              display: 'flex',
+              justifyContent: 'flex-end',
+              alignItems: 'flex-end',
+              minHeight: 300,
+              marginBottom: -18,
+              paddingRight: 6,
+            }}
+          >
+            <img
+              src="/doctr.png"
+              alt="eHealth Clinical Specialist"
+              style={{
+                width: '100%',
+                maxWidth: 400,
+                height: 365,
+                objectFit: 'contain',
+                objectPosition: 'right bottom',
+                display: 'block',
+                filter: 'drop-shadow(0 18px 32px rgba(91, 33, 182, 0.2))',
+              }}
+            />
+          </div>
+
+          {/* 4 Feature Highlights */}
+          <div
+            style={{
+              position: 'relative',
+              zIndex: 1,
+              display: 'grid',
+              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+              gap: 10,
+            }}
+          >
+            {[
+              { icon: ShieldCheck, label: 'Secure & Reliable' },
+              { icon: Zap, label: 'Fast Access' },
+              { icon: HeartPulse, label: 'Better Care' },
+              { icon: Sparkles, label: 'Smarter Healthcare' },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.label}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    background: 'rgba(255, 255, 255, 0.88)',
+                    border: '1px solid #EDE5FF',
+                    boxShadow: '0 4px 12px rgba(91, 33, 182, 0.05)',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 8,
+                      background: '#EDE5FF',
+                      color: '#5B21B6',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Icon size={16} />
+                  </div>
+                  <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#24134D' }}>{item.label}</span>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
-        {/* ── RIGHT SIDE: LOGIN INPUTS ── */}
-        <div style={{ padding: '36px 32px 28px' }}>
-          <div className="login-header-group" style={{ textAlign: 'left', marginBottom: 20 }}>
-            <h2 className="login-heading" style={{ margin: '0 0 4px 0', color: '#1E1B4B' }}>
+        {/* ── RIGHT SECTION: LOGIN PANEL ── */}
+        <div
+          className="eh-login-right"
+          style={{
+            padding: '38px 36px 28px',
+            background: '#FFFFFF',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+          }}
+        >
+          <div style={{ marginBottom: 22 }}>
+            <h2 style={{ margin: '0 0 6px 0', fontSize: '1.55rem', fontWeight: 800, color: '#24134D', letterSpacing: '-0.01em' }}>
               Welcome Back
             </h2>
-            <p className="login-subheading" style={{ margin: 0, color: '#64748B' }}>
+            <p style={{ margin: 0, fontSize: '0.9rem', color: '#64748B' }}>
               Sign in with your staff or admin credentials
             </p>
           </div>
@@ -202,15 +398,10 @@ export default function Login() {
                   inputMode="email"
                   autoComplete="username"
                   enterKeyHint="next"
-                  className="login-field"
+                  className="eh-login-input"
                   placeholder="admin@homecareos.com or +92-300..."
                   value={emailOrPhone}
                   onChange={e => setEmailOrPhone(e.target.value)}
-                  style={{
-                    background: 'rgba(255, 255, 255, 0.72)',
-                    border: '1.5px solid rgba(109, 40, 217, 0.28)',
-                    color: '#1E1B4B',
-                  }}
                   required
                 />
               </div>
@@ -234,22 +425,18 @@ export default function Login() {
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   enterKeyHint="go"
-                  className="login-field login-field-password"
+                  className="eh-login-input"
+                  style={{ paddingRight: 42 }}
                   placeholder="••••••••"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
-                  style={{
-                    background: 'rgba(255, 255, 255, 0.12)',
-                    border: '1.5px solid rgba(255, 255, 255, 0.45)',
-                    color: '#FFFFFF',
-                  }}
                   required
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
                   className="login-eye-btn"
-                  style={{ color: 'rgba(255,255,255,0.85)' }}
+                  style={{ color: '#7C3AED' }}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                 >
                   {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}

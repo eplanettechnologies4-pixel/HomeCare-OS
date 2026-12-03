@@ -144,7 +144,7 @@ export default function Patients() {
 
   return (
     <div>
-      <div className="section-header">
+      <div className="section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
         <div>
           <h1 className="page-title">Patients</h1>
           <p className="page-subtitle">
@@ -153,53 +153,65 @@ export default function Patients() {
               : `${filteredLongTerm.length} long-term admitted patient${filteredLongTerm.length === 1 ? '' : 's'}`}
           </p>
         </div>
-        {canAddPatient && (
-          <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
-            <Plus size={16} /> {isShortTermTab ? 'Add Short-Term Service' : 'Add Long-Term Patient'}
-          </button>
-        )}
-      </div>
 
-      {/* Care-type Tabs */}
-      <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
-        {[
-          { key: 'LONG_TERM', label: 'Long Term', count: careCounts.longTerm },
-          { key: 'SHORT_TERM', label: 'Short Term', count: careCounts.shortTerm },
-        ].map((t) => {
-          const active = (patientsTab || 'LONG_TERM') === t.key;
-          return (
-            <button
-              key={t.key}
-              type="button"
-              onClick={() => setPatientsTab(t.key)}
-              style={{
-                padding: '8px 14px',
-                borderRadius: 10,
-                border: active ? '1.5px solid #6D28D9' : '1px solid #CBD5E1',
-                background: active ? '#F5F3FF' : '#FFFFFF',
-                color: active ? '#4C1D95' : '#475569',
-                fontWeight: active ? 700 : 600,
-                fontSize: '0.86rem',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 8,
-              }}
-            >
-              <span>{t.label}</span>
-              <span style={{
-                padding: '1px 8px',
-                borderRadius: 999,
-                fontSize: '0.74rem',
-                fontWeight: 700,
-                background: active ? '#6D28D9' : '#E2E8F0',
-                color: active ? '#FFFFFF' : '#334155',
-              }}>
-                {t.count}
-              </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          {/* Care-type segmented switch: Long Term on one side, Short Term on the other */}
+          <div style={{
+            display: 'inline-flex',
+            background: '#F1F5F9',
+            padding: 4,
+            borderRadius: 12,
+            border: '1px solid #E2E8F0',
+            gap: 4,
+          }}>
+            {[
+              { key: 'LONG_TERM', label: 'Long Term', count: careCounts.longTerm },
+              { key: 'SHORT_TERM', label: 'Short Term', count: careCounts.shortTerm },
+            ].map((t) => {
+              const active = (patientsTab || 'LONG_TERM') === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setPatientsTab(t.key)}
+                  style={{
+                    padding: '7px 14px',
+                    borderRadius: 9,
+                    border: 'none',
+                    background: active ? '#6D28D9' : 'transparent',
+                    color: active ? '#FFFFFF' : '#475569',
+                    fontWeight: active ? 700 : 600,
+                    fontSize: '0.84rem',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    boxShadow: active ? '0 2px 6px rgba(109, 40, 217, 0.25)' : 'none',
+                    transition: 'all 0.15s ease',
+                  }}
+                >
+                  <span>{t.label}</span>
+                  <span style={{
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    fontSize: '0.72rem',
+                    fontWeight: 700,
+                    background: active ? 'rgba(255, 255, 255, 0.22)' : '#E2E8F0',
+                    color: active ? '#FFFFFF' : '#334155',
+                  }}>
+                    {t.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {canAddPatient && (
+            <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
+              <Plus size={16} /> {isShortTermTab ? 'Add Short-Term Service' : 'Add Long-Term Patient'}
             </button>
-          );
-        })}
+          )}
+        </div>
       </div>
 
       <div className="filter-bar" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>

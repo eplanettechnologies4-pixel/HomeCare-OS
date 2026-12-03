@@ -1194,8 +1194,7 @@ input[type="radio"],
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(17, 24, 39, 0.4);
-  backdrop-filter: blur(2px);
+  background: rgba(17, 24, 39, 0.35);
   z-index: 200;
   animation: fadeIn 150ms ease;
 }
