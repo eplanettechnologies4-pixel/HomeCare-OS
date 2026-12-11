@@ -448,7 +448,7 @@ function Sidebar() {
                         onClick={() => {
                           if (isPatientsGroup) {
                             setPatientsMenuOpen((o) => !o);
-                            navigateWithTarget({ page: 'patients', patientsTab: patientsTab || 'LONG_TERM' });
+                            navigateWithTarget({ page: 'patients', patientsTab: patientsTab || 'LONG_TERM', longTermFilePatientId: null });
                           } else {
                             setActivePage(id);
                           }
@@ -498,7 +498,7 @@ function Sidebar() {
                       {isPatientsGroup && isExpanded && patientsMenuOpen && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 26, marginBottom: 4 }}>
                           {[
-                            { tabKey: 'LONG_TERM', text: 'Long Term', count: careCounts.longTerm },
+                            { tabKey: 'LONG_TERM', text: 'Long Term (patient files)', count: careCounts.longTerm },
                             { tabKey: 'SHORT_TERM', text: 'Short Term', count: careCounts.shortTerm },
                           ].map((sub) => {
                             const subActive = activePage === 'patients' && patientsTab === sub.tabKey;
@@ -511,7 +511,7 @@ function Sidebar() {
                                   navigateWithTarget({
                                     page: 'patients',
                                     patientsTab: sub.tabKey,
-                                    ...(sub.tabKey === 'SHORT_TERM' ? { shortTermPeriod: 'all' } : {}),
+                                    ...(sub.tabKey === 'LONG_TERM' ? { longTermFilePatientId: null } : { shortTermPeriod: 'all' }),
                                   });
                                   if (sidebarOpen) toggleSidebar();
                                 }}

@@ -193,14 +193,14 @@ class StaffDirectoryAndAssignmentTests(TestCase):
         )
         self.client.force_authenticate(user=self.super_user)
         res = self.client.delete(f'/api/staff/members/{self.nurse_staff.id}/')
-        self.assertEqual(res.status_code, status.HTTP_409_CONFLICT)
-        self.assertEqual(res.data.get('error'), 'cannot_delete_staff_with_records')
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        self.assertEqual(res.data.get('error'), 'method_not_allowed')
 
         # Staff member must still exist in DB
         self.assertTrue(StaffMember.objects.filter(id=self.nurse_staff.id).exists())
 
-    def test_delete_guard_allows_deletion_when_zero_records_exist(self):
-        # Staff member with zero history
+    def test_delete_guard_returns_405_even_when_zero_records_exist(self):
+        # Staff member with zero history — hard delete is disabled for everyone
         clean_user = User.objects.create_user(username='clean_staff', password='Password123!')
         clean_staff = StaffMember.objects.create(
             user=clean_user, first_name='Clean', last_name='Staff',
@@ -208,8 +208,8 @@ class StaffDirectoryAndAssignmentTests(TestCase):
         )
         self.client.force_authenticate(user=self.super_user)
         res = self.client.delete(f'/api/staff/members/{clean_staff.id}/')
-        self.assertEqual(res.status_code, status.HTTP_204_NO_CONTENT)
-        self.assertFalse(StaffMember.objects.filter(id=clean_staff.id).exists())
+        self.assertEqual(res.status_code, status.HTTP_405_METHOD_NOT_ALLOWED)
+        self.assertTrue(StaffMember.objects.filter(id=clean_staff.id).exists())
 
     # ─────────────────────────────────────────────────────────────────────────
     # 3. ASSIGN PATIENT ROLE-AWARE TESTS

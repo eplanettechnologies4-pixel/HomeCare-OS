@@ -153,6 +153,21 @@ class PharmacyDailyReportTests(TestCase):
         self.assertEqual(bad_future.status_code, status.HTTP_400_BAD_REQUEST)
 
         # Valid create
+        closing_defaults = {
+            'closing_time': '21:30:00',
+            'first_invoice': 'INV-1001',
+            'last_invoice': 'INV-1045',
+            'total_profit': '6500.00',
+            'home_deliveries': 4,
+            'fuel_used': '450.00',
+            'purchase': '8000.00',
+            'credit_sales': '1500.00',
+            'pending_cash': '900.00',
+            'cash_in_counter': '10000.00',
+            'cash_in_account': '15000.00',
+            'closing_person_name': 'Site Admin',
+            'closing_person_initials': 'SA',
+        }
         create_res = self.client.post(
             '/api/pharmacy/daily-reports/',
             {
@@ -161,6 +176,7 @@ class PharmacyDailyReportTests(TestCase):
                 'daily_sales': '25000.00',
                 'daily_expense': '7500.00',
                 'notes': 'Evening shift close',
+                **closing_defaults,
             },
             format='json',
         )
@@ -176,6 +192,7 @@ class PharmacyDailyReportTests(TestCase):
                 'report_date': self.today_pk.isoformat(),
                 'daily_sales': '30000.00',
                 'daily_expense': '5000.00',
+                **closing_defaults,
             },
             format='json',
         )
@@ -272,9 +289,29 @@ class PharmacyDailyReportTests(TestCase):
         )
 
         # Create report for today (defaults to own pharmacy) + yesterday
+        ph_closing_fields = {
+            'closing_time': '22:00:00',
+            'first_invoice': 'B1-001',
+            'last_invoice': 'B1-025',
+            'total_profit': '3200.00',
+            'home_deliveries': 3,
+            'fuel_used': '300.00',
+            'purchase': '4000.00',
+            'credit_sales': '500.00',
+            'pending_cash': '250.00',
+            'cash_in_counter': '6000.00',
+            'cash_in_account': '9000.00',
+            'closing_person_name': 'Branch One Pharmacist',
+            'closing_person_initials': 'BO',
+        }
         create_today = self.client.post(
             '/api/pharmacy/daily-reports/',
-            {'report_date': self.today_pk.isoformat(), 'daily_sales': '12000.00', 'daily_expense': '3000.00'},
+            {
+                'report_date': self.today_pk.isoformat(),
+                'daily_sales': '12000.00',
+                'daily_expense': '3000.00',
+                **ph_closing_fields,
+            },
             format='json',
         )
         self.assertEqual(create_today.status_code, status.HTTP_201_CREATED)
@@ -283,7 +320,12 @@ class PharmacyDailyReportTests(TestCase):
 
         create_yest = self.client.post(
             '/api/pharmacy/daily-reports/',
-            {'report_date': yesterday_pk.isoformat(), 'daily_sales': '8000.00', 'daily_expense': '1500.00'},
+            {
+                'report_date': yesterday_pk.isoformat(),
+                'daily_sales': '8000.00',
+                'daily_expense': '1500.00',
+                **ph_closing_fields,
+            },
             format='json',
         )
         self.assertEqual(create_yest.status_code, status.HTTP_201_CREATED)

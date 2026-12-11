@@ -5,11 +5,13 @@ import {
   Stethoscope, FileCheck, FlaskConical, ClipboardCheck,
   ShieldCheck, ClipboardList, HeartHandshake, Pill, User,
   ChevronRight, ExternalLink, Filter, RefreshCw, ArrowLeft,
-  CheckCircle2, AlertOctagon, HelpCircle, Phone, Send, Users, Lock, Unlock
+  CheckCircle2, AlertOctagon, HelpCircle, Phone, Send, Users, Lock, Unlock,
+  Edit3, MapPin, Car
 } from 'lucide-react';
 import useStore from '../store/useStore';
 import apiFetch from '../services/api';
 import PatientDetailsModal from '../components/PatientDetailsModal';
+import EditPatientModal from '../components/EditPatientModal';
 import PrintPatientFileModal from '../components/PrintPatientFileModal';
 import PatientPinLockScreen from '../components/PatientPinLockScreen';
 import { getUnlockCountdown } from '../utils/pinHelpers';
@@ -54,17 +56,19 @@ const DEFAULT_TILES_ORDER = [
   'safety_checklist', 'rehabilitation_notes',
 ];
 
-export default function PatientFile() {
+export default function PatientFile({ embeddedPatientId = null, onBackToDirectory = null } = {}) {
   const currentRole = useStore((s) => s.currentRole);
   const currentUser = useStore((s) => s.currentUser);
   const selectedPatient = useStore((s) => s.selectedPatient);
   const setSelectedPatient = useStore((s) => s.setSelectedPatient);
   const setActivePage = useStore((s) => s.setActivePage);
+  const fetchStorePatients = useStore((s) => s.fetchPatients);
+  const isEmbeddedLongTerm = Boolean(embeddedPatientId);
 
   // Patient List State (A1)
   const [patientsList, setPatientsList] = useState([]);
   const [listLoading, setListLoading] = useState(false);
-  const [listLoaded, setListLoaded] = useState(false);
+  const [listLoaded, setListLoaded] = useState(isEmbeddedLongTerm);
   const [listSearch, setListSearch] = useState('');
   const [listPage, setListPage] = useState(1);
 
@@ -74,7 +78,9 @@ export default function PatientFile() {
   );
 
   // Active Patient File Data (A2, A3, B, C)
-  const [activePatientId, setActivePatientId] = useState(explicitUrlPatientId || selectedPatient?.id || null);
+  const [activePatientId, setActivePatientId] = useState(embeddedPatientId || explicitUrlPatientId || selectedPatient?.id || null);
+  const [admissionSummary, setAdmissionSummary] = useState(null);
+  const [editingPatientModal, setEditingPatientModal] = useState(false);
   const blocked404IdsRef = useRef(new Set());
   const [patientFileData, setPatientFileData] = useState(null);
   const [hubLoading, setHubLoading] = useState(false);
@@ -226,12 +232,25 @@ export default function PatientFile() {
   }, [currentRole]);
 
   useEffect(() => {
+    if (isEmbeddedLongTerm) {
+      setListLoaded(true);
+      return;
+    }
     fetchList();
-  }, [fetchList]);
+  }, [fetchList, isEmbeddedLongTerm]);
+
+  // Sync embeddedPatientId prop when Patients > Long Term selects a patient
+  useEffect(() => {
+    if (embeddedPatientId && Number(embeddedPatientId) !== Number(activePatientId)) {
+      blocked404IdsRef.current.delete(embeddedPatientId);
+      setHubError(null);
+      setActivePatientId(embeddedPatientId);
+    }
+  }, [embeddedPatientId, activePatientId]);
 
   // Clear stale stored patient selection if not in clinician's assigned list once loaded
   useEffect(() => {
-    if (!listLoaded) return;
+    if (!listLoaded || isEmbeddedLongTerm) return;
     if (isClinicianRole(currentRole) && activePatientId && activePatientId !== explicitUrlPatientId) {
       if (!isPatientInList(activePatientId, patientsList)) {
         setActivePatientId(null);
@@ -240,14 +259,15 @@ export default function PatientFile() {
         setHubError(null);
       }
     }
-  }, [listLoaded, patientsList, currentRole, activePatientId, explicitUrlPatientId, setSelectedPatient]);
+  }, [listLoaded, isEmbeddedLongTerm, patientsList, currentRole, activePatientId, explicitUrlPatientId, setSelectedPatient]);
 
   // Keep activePatientId in sync with store
   useEffect(() => {
+    if (isEmbeddedLongTerm) return;
     if (selectedPatient?.id && selectedPatient.id !== activePatientId && !blocked404IdsRef.current.has(selectedPatient.id)) {
       setActivePatientId(selectedPatient.id);
     }
-  }, [selectedPatient, activePatientId]);
+  }, [selectedPatient, activePatientId, isEmbeddedLongTerm]);
 
   // ── Fetch Patient File Hub Data ───────────────────────────────────────────
   const loadLockStatus = useCallback(async (pid) => {
@@ -352,12 +372,28 @@ export default function PatientFile() {
     return () => { cancelled = true; };
   }, [activePatientId, activeTile, currentRole]);
 
+  const loadAdmissionSummary = useCallback(async (pid) => {
+    if (!pid || !['super_admin', 'admin', 'branch_manager', 'care_manager'].includes(currentRole)) {
+      setAdmissionSummary(null);
+      return;
+    }
+    try {
+      const res = await apiFetch(`/staff/roster/patient-summary/${pid}/`);
+      if (res.ok) {
+        setAdmissionSummary(await res.json());
+      }
+    } catch {
+      // ignore optional admin summary error
+    }
+  }, [currentRole]);
+
   useEffect(() => {
     if (!activePatientId) {
       setPatientFileData(null);
+      setAdmissionSummary(null);
       return;
     }
-    const canFetch = shouldAutoFetchPatient({
+    const canFetch = isEmbeddedLongTerm || shouldAutoFetchPatient({
       patientId: activePatientId,
       patientsList,
       listLoaded,
@@ -366,8 +402,9 @@ export default function PatientFile() {
     });
     if (canFetch) {
       loadPatientFile(activePatientId);
+      loadAdmissionSummary(activePatientId);
     }
-  }, [activePatientId, patientsList, listLoaded, currentRole, explicitUrlPatientId, loadPatientFile]);
+  }, [activePatientId, isEmbeddedLongTerm, patientsList, listLoaded, currentRole, explicitUrlPatientId, loadPatientFile, loadAdmissionSummary]);
 
   // ── Fetch Timeline Records with Caching & Abort ──────────────────────────
   const loadTimeline = useCallback(async () => {
@@ -969,8 +1006,36 @@ export default function PatientFile() {
   }
 
   // ──────────────────────────────────────────────────────────────────────────
-  // VIEW 1: PATIENT LIST TABLE (A1)
+  // VIEW 1: PATIENT LIST TABLE (A1) — omitted when embedded inside Patients > Long Term
   // ──────────────────────────────────────────────────────────────────────────
+  if (isEmbeddedLongTerm && (!activePatientId || !patientFileData)) {
+    return (
+      <div className="patient-file-hub" style={{ padding: '24px', maxWidth: '1200px', margin: '0 auto' }}>
+        <button
+          type="button"
+          onClick={() => onBackToDirectory && onBackToDirectory()}
+          style={{
+            background: 'none', border: 'none', color: '#6D28D9', fontWeight: 700,
+            fontSize: '13px', display: 'inline-flex', alignItems: 'center', gap: '6px',
+            cursor: 'pointer', marginBottom: 16,
+          }}
+        >
+          <ArrowLeft size={16} /> Back to long term patients
+        </button>
+        {hubError ? (
+          <div style={{ background: '#FEE2E2', border: '1px solid #FCA5A5', padding: '16px 20px', borderRadius: '12px', color: '#B91C1C', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <AlertCircle size={18} /> <span>{hubError}</span>
+          </div>
+        ) : (
+          <div style={{ padding: '48px 20px', textAlign: 'center', color: '#64748B' }}>
+            <RefreshCw className="animate-spin" size={26} style={{ margin: '0 auto 10px', color: '#6D28D9' }} />
+            <div>Loading long-term patient file…</div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   if (!activePatientId || !patientFileData) {
     return (
       <div className="patient-file-container patient-file-directory-root" style={{ padding: '24px', maxWidth: '1400px', margin: '0 auto', fontFamily: 'var(--font-body, Inter, sans-serif)' }}>
@@ -1251,7 +1316,17 @@ export default function PatientFile() {
       {/* ── TOP NAV BAR / RETURN ───────────────────────────────────────────── */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
         <button
-          onClick={() => { setActivePatientId(null); setPatientFileData(null); setSelectedPatient(null); setHubError(null); }}
+          type="button"
+          onClick={() => {
+            if (isEmbeddedLongTerm && onBackToDirectory) {
+              onBackToDirectory();
+            } else {
+              setActivePatientId(null);
+              setPatientFileData(null);
+              setSelectedPatient(null);
+              setHubError(null);
+            }
+          }}
           style={{
             background: 'none',
             border: 'none',
@@ -1267,7 +1342,7 @@ export default function PatientFile() {
           }}
         >
           <ArrowLeft size={16} />
-          <span>Back to Patients Directory</span>
+          <span>{isEmbeddedLongTerm ? 'Back to long term patients' : 'Back to Patients Directory'}</span>
         </button>
 
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1533,6 +1608,132 @@ export default function PatientFile() {
           </div>
         </div>
       </div>
+
+      {/* ── ADMISSION & SERVICE PANEL (Admin Roles on Long-Term File) ─────── */}
+      {isAdminOrCM && admissionSummary?.patient && (() => {
+        const sp = admissionSummary.patient;
+        const upDuties = admissionSummary.upcoming_assignments || [];
+        const sumBookings = admissionSummary.bookings || [];
+        const servicesText =
+          sp.services_needed ||
+          Array.from(new Set(sumBookings.map((b) => b.requested_item || b.service_type_display).filter(Boolean))).join(', ') ||
+          'Not specified';
+        const transportModeLbl =
+          sp.default_transport_mode === 'company_daily'
+            ? `By company (${sp.default_driver_name || 'Driver'}${sp.driver_phone ? ` · ${sp.driver_phone}` : ''})`
+            : sp.default_transport_mode === 'by_patient'
+            ? 'By patient'
+            : 'None';
+        const mapHref =
+          sp.latitude != null && sp.longitude != null
+            ? `https://www.google.com/maps/search/?api=1&query=${sp.latitude},${sp.longitude}`
+            : sp.address
+            ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${sp.address} ${sp.area_city || ''}`)}`
+            : '';
+
+        return (
+          <div
+            style={{
+              background: '#FAF5FF',
+              border: '1px solid #DDD6FE',
+              borderRadius: '16px',
+              padding: '16px 20px',
+              marginBottom: '18px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 12, flexWrap: 'wrap' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 800, color: '#4C1D95' }}>
+                  Admission &amp; Service
+                </h3>
+                <div style={{ fontSize: '12px', color: '#64748B' }}>
+                  Admission plan, default team, transport &amp; scheduled roster duties
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPatientModal(true)}
+                className="btn btn-primary btn-sm"
+                style={{ gap: 5, fontSize: '12px' }}
+              >
+                <Edit3 size={13} /> Edit
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px 18px', fontSize: '12.5px', color: '#1E293B', marginBottom: 12 }}>
+              <div>
+                <div><strong>Care Type:</strong> {sp.care_type_display || sp.care_type || 'Long term'}</div>
+                <div><strong>Admission Date:</strong> {sp.admission_date || '—'}</div>
+                <div><strong>Expected End Date:</strong> {sp.expected_end_date || '—'}</div>
+                <div><strong>Required Shift:</strong> {sp.required_shift_display || sp.required_shift || '—'}</div>
+                <div><strong>Nurses Needed:</strong> {sp.nurses_needed ?? '—'}</div>
+              </div>
+              <div>
+                <div><strong>Services:</strong> {servicesText}</div>
+                <div><strong>Special Instructions:</strong> {sp.special_instructions || '—'}</div>
+                <div><strong>Care Manager:</strong> {sp.care_manager_name || 'Unassigned'}{sp.care_manager_phone ? ` (${sp.care_manager_phone})` : ''}</div>
+                <div><strong>Supervisor:</strong> {sp.default_supervisor_name || 'None'}{sp.supervisor_phone ? ` (${sp.supervisor_phone})` : ''}</div>
+                <div><strong>Transport:</strong> <Car size={12} style={{ verticalAlign: 'middle' }} /> {transportModeLbl}</div>
+              </div>
+              <div>
+                <div>
+                  <strong>Patient Phone:</strong>{' '}
+                  {sp.phone ? <a href={`tel:${sp.phone}`} style={{ color: '#6D28D9', fontWeight: 600 }}>{sp.phone}</a> : '—'}
+                </div>
+                <div>
+                  <strong>Guardian:</strong> {sp.emergency_contact_name || '—'}
+                  {sp.emergency_contact_relation ? ` (${sp.emergency_contact_relation})` : ''}
+                  {sp.emergency_contact_phone ? ` · ${sp.emergency_contact_phone}` : ''}
+                </div>
+                <div>
+                  <strong>Address:</strong> {sp.address || '—'}{sp.area_city ? `, ${sp.area_city}` : ''}
+                  {mapHref && (
+                    <>
+                      {' '}
+                      <a
+                        href={mapHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: '#0F766E', fontWeight: 700, textDecoration: 'underline', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                      >
+                        <MapPin size={11} /> Map
+                      </a>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Current & Upcoming Duties (read-only list) */}
+            <div style={{ background: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: 10, padding: '10px 14px' }}>
+              <div style={{ fontWeight: 700, fontSize: '12px', color: '#1E1B4B', marginBottom: 6 }}>
+                Current &amp; Upcoming Duties ({upDuties.length})
+              </div>
+              {upDuties.length === 0 ? (
+                <div style={{ fontSize: '12px', color: '#64748B' }}>
+                  No current or upcoming duties scheduled yet.
+                </div>
+              ) : (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 8, maxHeight: 170, overflowY: 'auto' }}>
+                  {upDuties.map((d) => (
+                    <div key={d.id} style={{ padding: '6px 10px', borderRadius: 8, background: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: '11.5px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                        <span>{d.date} · {d.shift_name} ({d.start_time}–{d.end_time})</span>
+                        <span className={`badge ${d.is_published ? 'badge-green' : 'badge-amber'}`} style={{ fontSize: '10px' }}>
+                          {d.is_published ? 'Published' : 'Draft'}
+                        </span>
+                      </div>
+                      <div style={{ color: '#475569', marginTop: 2 }}>
+                        <strong>{d.staff_name}</strong> ({d.staff_role}) · {d.transport_mode_display}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ── B1. BRIEF HISTORY & CURRENT CARE PLAN ───────────────────────────── */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '16px', marginBottom: '16px' }}>
@@ -3876,6 +4077,21 @@ export default function PatientFile() {
             </form>
           </div>
         </div>
+      )}
+
+      {editingPatientModal && admissionSummary?.patient && (
+        <EditPatientModal
+          patient={admissionSummary.patient}
+          onClose={() => setEditingPatientModal(false)}
+          onUpdated={async () => {
+            setEditingPatientModal(false);
+            await Promise.all([
+              fetchStorePatients(),
+              loadAdmissionSummary(activePatientId),
+              loadPatientFile(activePatientId),
+            ]);
+          }}
+        />
       )}
 
     </div>

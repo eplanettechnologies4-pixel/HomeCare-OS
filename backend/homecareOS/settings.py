@@ -438,6 +438,33 @@ ROSTER_MAX_WEEKLY_HOURS = 60
 # Determines whether Care Managers may edit draft rosters (cannot publish)
 ROSTER_CARE_MANAGER_CAN_EDIT = False
 
+# PROVISIONAL - needs HR/clinical sign-off; single source of truth for Assign Duty shift times
+DUTY_SHIFT_DEFAULTS = {
+    'morning': {
+        'label': 'Morning',
+        'start_time': '08:00',
+        'end_time': '16:00',
+        'duration_hours': 8,
+        'is_overnight': False,
+    },
+    'night': {
+        'label': 'Night',
+        'start_time': '20:00',
+        'end_time': '08:00',
+        'duration_hours': 12,
+        'is_overnight': True,
+    },
+    '24h': {
+        'label': '24 Hours',
+        'start_time': '08:00',
+        'end_time': '08:00',
+        'duration_hours': 24,
+        'is_overnight': True,
+    },
+}
+DUTY_BULK_MAX_STAFF = 20
+DUTY_ALLOWED_PERIODS = ['1_week', '2_weeks', '3_weeks', '4_weeks', '1_month', 'custom']
+
 # ── Patient File Configuration ──────────────────────────────────────────────
 # display window only, not a retention or deletion policy; needs organisation records-policy sign-off
 PATIENT_FILE_DEFAULT_RECORD_WINDOW_DAYS = 183

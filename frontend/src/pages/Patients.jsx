@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Search, X, AlertCircle, CheckCircle, TrendingUp, Pill, Activity, FileText, FlaskConical, DollarSign, Clock, Plus, Eye, Edit3, Trash2, Shield, RefreshCw, Copy, KeyRound, UserCheck, Calendar, UserPlus } from 'lucide-react';
+import { Search, X, TrendingUp, Pill, Activity, FileText, FlaskConical, DollarSign, Clock, Plus, Eye, Edit3, Shield, RefreshCw, UserCheck, Calendar, UserPlus, Download } from 'lucide-react';
 import useStore from '../store/useStore';
 import AddPatientModal from '../components/AddPatientModal';
 import EditPatientModal from '../components/EditPatientModal';
@@ -8,13 +8,19 @@ import ShortTermServiceDetailModal from '../components/ShortTermServiceDetailMod
 import PatientSourceBadge from '../components/PatientSourceBadge';
 import PermanentPatientModal from '../components/PermanentPatientModal';
 import UniversalPrintButton from '../components/UniversalPrintButton';
-import { format, formatDistanceToNow } from 'date-fns';
+import PatientFile from './PatientFile';
+import { format } from 'date-fns';
 import { getAllergyInfo } from '../utils/allergyHelpers';
 import {
   filterPatientsByCareTab,
   filterShortTermServiceRows,
   getCareTabCounts,
 } from '../utils/adminOverviewHelpers';
+import {
+  computePatientProfileCompleteness,
+  buildUtf8BomCsv,
+} from '../utils/staffSheetHelpers';
+import { isAdminMergedPatientFileRole } from '../utils/navigationRoleHelpers';
 
 export default function Patients() {
   const patients           = useStore((s) => s.patients);
@@ -28,17 +34,22 @@ export default function Patients() {
   const currentRole        = useStore((s) => s.currentRole);
   const patientsTab        = useStore((s) => s.patientsTab);
   const setPatientsTab     = useStore((s) => s.setPatientsTab);
+  const longTermFilePatientId    = useStore((s) => s.longTermFilePatientId);
+  const setLongTermFilePatientId = useStore((s) => s.setLongTermFilePatientId);
   const shortTermPeriod    = useStore((s) => s.shortTermPeriod);
   const setShortTermPeriod = useStore((s) => s.setShortTermPeriod);
   const convertPatientToLongTerm = useStore((s) => s.convertPatientToLongTerm);
   const resetPatientPortalPassword = useStore((s) => s.resetPatientPortalPassword);
   const createPatientPortalUser    = useStore((s) => s.createPatientPortalUser);
 
+  const isMergedAdminRole = isAdminMergedPatientFileRole(currentRole);
+
   const [selected, setSelected]             = useState(null);
   const [editingPatient, setEditingPatient] = useState(null);
   const [dutyPatient, setDutyPatient]       = useState(null);
   const [search, setSearch]                 = useState('');
   const [statusFilter, setStatusFilter]     = useState('all');
+  const [ltStatusFilter, setLtStatusFilter] = useState('all'); // 'all' | 'active' | 'inactive'
   const [showAddModal, setShowAddModal]     = useState(false);
   const [selectedServiceBooking, setSelectedServiceBooking] = useState(null);
   const [admitTarget, setAdmitTarget]       = useState(null); // { patientId, patientName }
@@ -54,22 +65,20 @@ export default function Patients() {
 
   const canAddPatient    = ['super_admin', 'admin', 'branch_manager', 'care_manager'].includes(currentRole);
   const canEditPatient   = ['super_admin', 'admin', 'branch_manager', 'care_manager'].includes(currentRole);
-  const canDeletePatient = ['super_admin', 'admin'].includes(currentRole);
   const canManagePortal  = ['super_admin', 'admin', 'branch_manager'].includes(currentRole);
 
   const handleCreatePortalLogin = async (p, e) => {
     e.stopPropagation();
     const nameParts = (p.full_name || 'patient').split(' ');
     const autoUsername = nameParts.slice(0, 2).join('.').toLowerCase().replace(/[^a-z0-9.]/g, '') || 'patient';
-    const autoPassword = Array.from({ length: 12 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789@#!'[Math.floor(Math.random() * 61)]).join('');
     setPortalCreating(p.id);
-    const res = await createPatientPortalUser(p.id, autoUsername, autoPassword);
+    const res = await createPatientPortalUser(p.id, autoUsername);
     setPortalCreating(null);
     if (res.success) {
       setPortalResetResult({
         patientName: p.full_name,
         username: res.data?.username || autoUsername,
-        password: res.data?.password || autoPassword,
+        password: res.data?.password,
         isNew: true,
       });
     } else {
@@ -91,14 +100,12 @@ export default function Patients() {
 
   const handlePatientClick = (p) => {
     setSelectedPatient(p);
-    setActivePage(p?.care_type === 'LONG_TERM' ? 'patient-file' : 'patient-360');
-  };
-
-  const handleDeletePatient = (p, e) => {
-    e.stopPropagation();
-    if (window.confirm(`Are you sure you want to delete patient "${p.full_name}" (${p.mr_number})?`)) {
-      deletePatient(p.id);
+    if (p?.care_type === 'LONG_TERM' && isMergedAdminRole) {
+      setPatientsTab('LONG_TERM');
+      setLongTermFilePatientId(p.id);
+      return;
     }
+    setActivePage(p?.care_type === 'LONG_TERM' ? 'patient-file' : 'patient-360');
   };
 
   const canConvertLongTerm = ['super_admin', 'admin'].includes(currentRole);
@@ -122,8 +129,13 @@ export default function Patients() {
   const isShortTermTab = patientsTab === 'SHORT_TERM';
 
   const filteredLongTerm = useMemo(
-    () => filterPatientsByCareTab(patients, 'LONG_TERM', search),
-    [patients, search]
+    () =>
+      filterPatientsByCareTab(patients, 'LONG_TERM', search).filter((p) => {
+        if (ltStatusFilter === 'active') return p.is_active !== false;
+        if (ltStatusFilter === 'inactive') return p.is_active === false;
+        return true;
+      }),
+    [patients, search, ltStatusFilter]
   );
 
   const filteredShortTerm = useMemo(
@@ -135,6 +147,19 @@ export default function Patients() {
     [bookings, shortTermPeriod, statusFilter, search]
   );
 
+  if (isMergedAdminRole && !isShortTermTab && longTermFilePatientId) {
+    return (
+      <PatientFile
+        embeddedPatientId={longTermFilePatientId}
+        onBackToDirectory={() => {
+          setLongTermFilePatientId(null);
+          setSelectedPatient(null);
+          fetchPatients();
+        }}
+      />
+    );
+  }
+
   const periodOptions = [
     { key: 'today', label: 'Today' },
     { key: '7d', label: '7 Days' },
@@ -142,30 +167,209 @@ export default function Patients() {
     { key: 'all', label: 'All Time' },
   ];
 
-  return (
-    <div>
-      <div className="section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
-        <div>
-          <h1 className="page-title">Patients</h1>
-          <p className="page-subtitle">
-            {isShortTermTab
-              ? `${filteredShortTerm.length} short-term service${filteredShortTerm.length === 1 ? '' : 's'} shown (${careCounts.shortTerm} total)`
-              : `${filteredLongTerm.length} long-term admitted patient${filteredLongTerm.length === 1 ? '' : 's'}`}
-          </p>
-        </div>
+  const handleDownloadCsv = () => {
+    if (!isShortTermTab) {
+      const headers = [
+        'Patient Name', 'MR #', 'Phone', 'Address', 'Area / City', 'Services',
+        'Care Manager', 'Transport', 'Admitted', 'Shift', 'Status', 'Completeness',
+      ];
+      const rows = filteredLongTerm.map((p) => {
+        const pBookings = bookings.filter((b) => (b.patient_id || b.patient?.id) === p.id || b.patient_name === p.full_name);
+        const derivedService = p.services_needed
+          || pBookings.map((b) => b.requested_item || b.service_type_display).filter(Boolean).slice(0, 2).join(', ')
+          || '';
+        const transportText =
+          p.default_transport_mode === 'company_daily'
+            ? `By company (${p.default_driver_name || 'Driver'})`
+            : p.default_transport_mode === 'by_patient'
+            ? 'By patient'
+            : 'None';
+        return [
+          p.full_name || '',
+          p.mr_number || '',
+          p.phone || '',
+          p.address || '',
+          p.area_city || '',
+          derivedService,
+          p.care_manager_name || 'Unassigned',
+          transportText,
+          p.admission_date || '',
+          p.required_shift_display || p.required_shift || '',
+          p.is_active ? 'Active' : 'Inactive',
+          `${computePatientProfileCompleteness(p)}%`,
+        ];
+      });
+      const csv = buildUtf8BomCsv(headers, rows);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'long-term-patients-sheet.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      return;
+    }
 
+    const headers = [
+      'Booking #', 'Patient Name', 'MR #', 'Phone', 'Service Category',
+      'Service Item', 'Scheduled (PKT)', 'Assigned Staff', 'Notes', 'Status',
+    ];
+    const rows = filteredShortTerm.map((b) => [
+      `#${b.id}`,
+      b.patient_name || '',
+      b.patient_mr || '',
+      b.patient_phone || '',
+      b.service_type_display || b.service_type || '',
+      b.requested_item || '',
+      b.scheduled_time || '',
+      b.staff_name || b.assigned_staff_name || 'Unassigned',
+      String(b.service_notes_count || 0),
+      b.status_display || b.status || '',
+    ]);
+    const csv = buildUtf8BomCsv(headers, rows);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'short-term-services-sheet.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <style>{`
+        .pt-sheet-wrap {
+          overflow: auto;
+          max-height: 70vh;
+          position: relative;
+        }
+        .pt-sheet-table {
+          width: 100%;
+          border-collapse: separate;
+          border-spacing: 0;
+          font-size: 0.78rem;
+        }
+        .pt-sheet-table thead th {
+          position: sticky;
+          top: 0;
+          z-index: 6;
+          background: #F1F5F9;
+          color: #334155;
+          font-size: 0.7rem;
+          font-weight: 800;
+          text-transform: uppercase;
+          letter-spacing: 0.03em;
+          padding: 7px 10px;
+          border-bottom: 1.5px solid #CBD5E1;
+          border-right: 1px solid #E2E8F0;
+          white-space: nowrap;
+          text-align: left;
+        }
+        .pt-sheet-table thead th.pt-frozen-col {
+          left: 0;
+          z-index: 8;
+          border-right: 1.5px solid #CBD5E1;
+        }
+        .pt-sheet-row {
+          height: 36px;
+        }
+        .pt-sheet-row td {
+          padding: 3px 10px;
+          height: 36px;
+          border-bottom: 1px solid #E2E8F0;
+          border-right: 1px solid #F1F5F9;
+          white-space: nowrap;
+          vertical-align: middle;
+          background: inherit;
+        }
+        .pt-sheet-row.pt-zebra-even {
+          background: #FFFFFF;
+        }
+        .pt-sheet-row.pt-zebra-odd {
+          background: #F8FAFC;
+        }
+        .pt-sheet-row:hover {
+          background: #F5F3FF !important;
+        }
+        .pt-sheet-row td.pt-frozen-col {
+          position: sticky;
+          left: 0;
+          z-index: 4;
+          background: inherit;
+          border-right: 1.5px solid #CBD5E1;
+          min-width: 195px;
+          max-width: 245px;
+        }
+        .pt-sheet-table thead th.pt-frozen-right {
+          position: sticky;
+          right: 0;
+          z-index: 8;
+          border-left: 1.5px solid #CBD5E1;
+        }
+        .pt-sheet-row td.pt-frozen-right {
+          position: sticky;
+          right: 0;
+          z-index: 4;
+          background: inherit;
+          border-left: 1.5px solid #CBD5E1;
+        }
+        .pt-sheet-icon-btn {
+          width: 26px;
+          height: 26px;
+          padding: 0;
+          border-radius: 6px;
+          border: 1px solid #CBD5E1;
+          background: #FFFFFF;
+          color: #334155;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+          flex-shrink: 0;
+        }
+        .pt-sheet-icon-btn:hover:not(:disabled) {
+          background: #F1F5F9;
+          border-color: #94A3B8;
+        }
+        .pt-sheet-icon-btn--primary {
+          background: #6D28D9;
+          border-color: #6D28D9;
+          color: #FFFFFF;
+          width: auto;
+          padding: 0 8px;
+          gap: 4px;
+          font-size: 0.72rem;
+          font-weight: 700;
+        }
+        .pt-sheet-icon-btn--primary:hover:not(:disabled) {
+          background: #5B21B6;
+          border-color: #5B21B6;
+        }
+        .pt-sheet-icon-btn:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+        }
+      `}</style>
+
+      {/* Compact Sheet Header + Tabs + Action */}
+      <div className="section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
-          {/* Care-type segmented switch: Long Term on one side, Short Term on the other */}
+          <h1 className="page-title" style={{ margin: 0 }}>Patients</h1>
           <div style={{
             display: 'inline-flex',
             background: '#F1F5F9',
-            padding: 4,
-            borderRadius: 12,
+            padding: 3,
+            borderRadius: 10,
             border: '1px solid #E2E8F0',
             gap: 4,
           }}>
             {[
-              { key: 'LONG_TERM', label: 'Long Term', count: careCounts.longTerm },
+              { key: 'LONG_TERM', label: isMergedAdminRole ? 'Long Term (patient files)' : 'Long Term', count: careCounts.longTerm },
               { key: 'SHORT_TERM', label: 'Short Term', count: careCounts.shortTerm },
             ].map((t) => {
               const active = (patientsTab || 'LONG_TERM') === t.key;
@@ -173,28 +377,30 @@ export default function Patients() {
                 <button
                   key={t.key}
                   type="button"
-                  onClick={() => setPatientsTab(t.key)}
+                  onClick={() => {
+                    setPatientsTab(t.key);
+                    if (t.key === 'SHORT_TERM') setLongTermFilePatientId(null);
+                  }}
                   style={{
-                    padding: '7px 14px',
-                    borderRadius: 9,
+                    padding: '5px 12px',
+                    borderRadius: 7,
                     border: 'none',
                     background: active ? '#6D28D9' : 'transparent',
                     color: active ? '#FFFFFF' : '#475569',
                     fontWeight: active ? 700 : 600,
-                    fontSize: '0.84rem',
+                    fontSize: '0.8rem',
                     cursor: 'pointer',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: 8,
+                    gap: 6,
                     boxShadow: active ? '0 2px 6px rgba(109, 40, 217, 0.25)' : 'none',
-                    transition: 'all 0.15s ease',
                   }}
                 >
                   <span>{t.label}</span>
                   <span style={{
-                    padding: '1px 7px',
+                    padding: '1px 6px',
                     borderRadius: 999,
-                    fontSize: '0.72rem',
+                    fontSize: '0.7rem',
                     fontWeight: 700,
                     background: active ? 'rgba(255, 255, 255, 0.22)' : '#E2E8F0',
                     color: active ? '#FFFFFF' : '#334155',
@@ -205,99 +411,139 @@ export default function Patients() {
               );
             })}
           </div>
-
-          {canAddPatient && (
-            <button className="btn btn-primary" onClick={() => setShowAddModal(true)}>
-              <Plus size={16} /> {isShortTermTab ? 'Add Short-Term Service' : 'Add Long-Term Patient'}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="filter-bar" style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-        <div className="search-input-wrap" style={{ flex: '1 1 240px', maxWidth: 320 }}>
-          <Search size={13} />
-          <input
-            className="form-input search-input"
-            placeholder={isShortTermTab ? 'Search patient, MR#, service, phone…' : 'Search name, MR#, diagnosis…'}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            style={{ fontSize: '0.85rem' }}
-          />
         </div>
 
-        {isShortTermTab && (
-          <>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {periodOptions.map((opt) => {
-                const active = (shortTermPeriod || 'all') === opt.key;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setShortTermPeriod(opt.key)}
-                    style={{
-                      padding: '6px 11px',
-                      borderRadius: 8,
-                      border: active ? '1.5px solid #6D28D9' : '1px solid #CBD5E1',
-                      background: active ? '#6D28D9' : '#FFFFFF',
-                      color: active ? '#FFFFFF' : '#475569',
-                      fontSize: '0.78rem',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-            <select
-              className="form-select"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              style={{ width: 'auto', minWidth: 145, fontSize: '0.82rem' }}
-              aria-label="Filter short-term services by status"
-            >
-              <option value="all">All Statuses</option>
-              <option value="pending">Pending</option>
-              <option value="assigned">Assigned</option>
-              <option value="en_route">En Route</option>
-              <option value="in_progress">In Progress</option>
-              <option value="completed">Completed</option>
-              <option value="cancelled">Cancelled</option>
-              <option value="late">Late</option>
-              <option value="no_show">No Show</option>
-            </select>
-          </>
+        {canAddPatient && (
+          <button className="btn btn-primary btn-sm" onClick={() => setShowAddModal(true)} style={{ height: 32, fontSize: '0.78rem', gap: 5, fontWeight: 700 }}>
+            <Plus size={14} /> {isShortTermTab ? 'Add Short-Term Service' : 'Add Long-Term Patient'}
+          </button>
         )}
       </div>
 
+      {/* Unified Excel-Sheet Card (Toolbar + Grid + Footer) */}
+      <div className="card" style={{ padding: 0, overflow: 'hidden', border: '1px solid #CBD5E1' }}>
+        <div
+          style={{
+            padding: '8px 12px',
+            background: '#FFFFFF',
+            borderBottom: '1px solid #E2E8F0',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', flex: '1 1 420px' }}>
+            <div className="search-input-wrap" style={{ width: 250, minWidth: 180 }}>
+              <Search size={13} />
+              <input
+                className="form-input search-input"
+                style={{ height: 30, fontSize: '0.79rem' }}
+                placeholder={isShortTermTab ? 'Search patient, MR#, service, phone…' : 'Search name, MR#, phone, diagnosis…'}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+
+            {!isShortTermTab ? (
+              <select
+                className="form-select"
+                value={ltStatusFilter}
+                onChange={(e) => setLtStatusFilter(e.target.value)}
+                style={{ height: 30, fontSize: '0.78rem', width: 120, paddingTop: 2, paddingBottom: 2 }}
+                aria-label="Filter long-term patients by status"
+              >
+                <option value="all">All Status</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            ) : (
+              <>
+                <div style={{ display: 'inline-flex', gap: 4, flexWrap: 'wrap' }}>
+                  {periodOptions.map((opt) => {
+                    const active = (shortTermPeriod || 'all') === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={() => setShortTermPeriod(opt.key)}
+                        style={{
+                          height: 28,
+                          padding: '0 9px',
+                          borderRadius: 6,
+                          border: active ? '1.5px solid #6D28D9' : '1px solid #CBD5E1',
+                          background: active ? '#6D28D9' : '#FFFFFF',
+                          color: active ? '#FFFFFF' : '#475569',
+                          fontSize: '0.74rem',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <select
+                  className="form-select"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  style={{ height: 30, fontSize: '0.78rem', width: 135, paddingTop: 2, paddingBottom: 2 }}
+                  aria-label="Filter short-term services by status"
+                >
+                  <option value="all">All Statuses</option>
+                  <option value="pending">Pending</option>
+                  <option value="assigned">Assigned</option>
+                  <option value="en_route">En Route</option>
+                  <option value="in_progress">In Progress</option>
+                  <option value="completed">Completed</option>
+                  <option value="cancelled">Cancelled</option>
+                  <option value="late">Late</option>
+                  <option value="no_show">No Show</option>
+                </select>
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={handleDownloadCsv}
+            style={{ height: 30, fontSize: '0.75rem', gap: 5, whiteSpace: 'nowrap' }}
+            title="Export filtered rows as UTF-8 CSV for Excel"
+          >
+            <Download size={13} /> Download CSV
+          </button>
+        </div>
+
       {!isShortTermTab ? (
-      <div className="card">
-        <div className="data-table-wrap">
-          <table className="data-table">
+        <div className="pt-sheet-wrap">
+          <table className="pt-sheet-table">
             <thead>
               <tr>
+                <th className="pt-frozen-col">Patient</th>
                 <th>MR #</th>
-                <th>Patient</th>
-                <th>Age / Gender</th>
-                <th>Diagnosis</th>
+                <th>Phone</th>
+                <th>Address &amp; Area</th>
+                <th>Services</th>
                 <th>Care Manager</th>
-                <th>Bookings</th>
+                <th>Transport</th>
+                <th>Admitted</th>
+                <th>Shift</th>
                 <th>Status</th>
-                <th>Portal</th>
-                <th style={{ textAlign: 'center' }}>Actions</th>
+                <th>Comp.</th>
+                <th className="pt-frozen-right" style={{ textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {filteredLongTerm.length === 0 ? (
                 <tr>
-                  <td colSpan="9" style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--status-grey)' }}>
-                    <div style={{ fontWeight: 600, fontSize: '1rem', color: 'var(--teal-800)', marginBottom: 6 }}>
+                  <td colSpan="12" style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--status-grey)' }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--teal-800)', marginBottom: 4 }}>
                       No Long-Term Patients Found
                     </div>
-                    <p style={{ fontSize: '0.85rem', margin: 0 }}>
+                    <p style={{ fontSize: '0.82rem', margin: 0 }}>
                       {search
                         ? 'No admitted long-term patients match your search criteria.'
                         : 'No long-term admitted patients registered yet. Click "Add Long-Term Patient" above.'}
@@ -305,118 +551,132 @@ export default function Patients() {
                   </td>
                 </tr>
               ) : (
-                filteredLongTerm.map(p => {
-                  const pBookings = bookings.filter(b => (b.patient_id || b.patient?.id) === p.id || b.patient_name === p.full_name);
+                filteredLongTerm.map((p, idx) => {
+                  const pBookings = bookings.filter((b) => (b.patient_id || b.patient?.id) === p.id || b.patient_name === p.full_name);
+                  const derivedService = p.services_needed
+                    || pBookings.map((b) => b.requested_item || b.service_type_display).filter(Boolean).slice(0, 2).join(', ')
+                    || '—';
+                  const transportText =
+                    p.default_transport_mode === 'company_daily'
+                      ? `By company (${p.default_driver_name || 'Driver'})`
+                      : p.default_transport_mode === 'by_patient'
+                      ? 'By patient'
+                      : 'None';
+                  const pct = computePatientProfileCompleteness(p);
+                  const initials = (p.full_name || 'P').split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase();
                   return (
-                    <tr key={p.id}>
-                      <td className="ts">{p.mr_number}</td>
-                      <td>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <div className="avatar">{(p.full_name || 'Patient').split(' ').map(n=>n[0]).join('')}</div>
-                          <div>
-                            <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                              <span>{p.full_name}</span>
-                              <PatientSourceBadge source={p.source} />
-                            </div>
-                            <div style={{ fontSize: '0.75rem', color: 'var(--status-grey)' }}>{p.phone}</div>
-                          </div>
+                    <tr
+                      key={p.id}
+                      className={`pt-sheet-row ${idx % 2 === 0 ? 'pt-zebra-even' : 'pt-zebra-odd'}`}
+                    >
+                      <td className="pt-frozen-col">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 7, overflow: 'hidden' }}>
+                          <span
+                            style={{
+                              width: 22, height: 22, borderRadius: '50%',
+                              background: '#EDE9FE', color: '#5B21B6',
+                              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                              fontSize: '0.64rem', fontWeight: 800, flexShrink: 0,
+                            }}
+                          >
+                            {initials}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handlePatientClick(p)}
+                            style={{
+                              background: 'none', border: 'none', padding: 0,
+                              fontWeight: 700, color: '#1E1B4B', cursor: 'pointer',
+                              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                              fontSize: '0.79rem',
+                            }}
+                            title={`${p.full_name} · ${p.age != null ? `${p.age}y` : 'Age —'} ${p.gender_display || ''}`}
+                          >
+                            {p.full_name}
+                          </button>
+                          {p.source && p.source !== 'admin_dashboard' && <PatientSourceBadge source={p.source} />}
                         </div>
                       </td>
-                      <td><span className="ts">{p.age}y</span> · {p.gender_display || (p.gender === 'M' ? 'Male' : 'Female')}</td>
-                      <td style={{ maxWidth: 220 }}><div style={{ fontSize: '0.82rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{p.primary_diagnosis || '—'}</div></td>
-                      <td style={{ fontSize: '0.85rem' }}>{p.care_manager_name || 'Unassigned'}</td>
-                      <td><span className="badge badge-teal" style={{fontSize:'0.7rem'}}>{pBookings.length}</span></td>
-                      <td><span className={`badge ${p.is_active?'badge-green':'badge-grey'}`}>{p.is_active?'Active':'Inactive'}</span></td>
-                      {/* Portal Account Status */}
-                      <td style={{ textAlign: 'center' }}>
-                        {p.has_portal_account ? (
-                          <span className="badge badge-green" style={{ fontSize: '0.68rem', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                            <Shield size={10} /> Active
-                          </span>
-                        ) : (
-                          <span className="badge badge-grey" style={{ fontSize: '0.68rem' }}>None</span>
-                        )}
-                        {p.portal_username && (
-                          <div style={{ fontSize: '0.65rem', color: 'var(--status-grey)', marginTop: 2, fontFamily: 'var(--font-mono)' }}>{p.portal_username}</div>
-                        )}
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: '#334155' }}>{p.mr_number}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>{p.phone || '—'}</td>
+                      <td style={{ maxWidth: 185 }}>
+                        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }} title={`${p.address || ''}${p.area_city ? ` (${p.area_city})` : ''}`}>
+                          {p.address || '—'}{p.area_city ? ` · ${p.area_city}` : ''}
+                        </div>
                       </td>
-                      <td style={{ textAlign: 'center' }}>
-                        <div style={{ display: 'flex', justifyContent: 'center', gap: 4, flexWrap: 'wrap', alignItems: 'center' }}>
-                          {/* Make Permanent Patient Button (Primary action for public-source patients without portal account) */}
-                          {canManagePortal && !p.has_portal_account && (
-                            <button
-                              className={`btn btn-sm ${p.source === 'public_website' || p.source === 'public_mobile_app' ? 'btn-primary' : 'btn-ghost'}`}
-                              title="Make Permanent Patient (Create Portal Account)"
-                              onClick={(e) => handleCreatePortalLogin(p, e)}
-                              disabled={portalCreating === p.id}
-                              style={
-                                p.source === 'public_website' || p.source === 'public_mobile_app'
-                                  ? { padding: '4px 10px', fontSize: '0.72rem', gap: 4, background: '#0f766e', borderColor: '#0f766e', color: 'white', whiteSpace: 'nowrap', fontWeight: 600 }
-                                  : { padding: '4px 8px', fontSize: '0.72rem', gap: 3, color: '#0d9488', borderColor: '#ccfbf1', whiteSpace: 'nowrap' }
-                              }
-                            >
-                              <UserCheck size={12} /> {portalCreating === p.id ? '…' : 'Make Permanent Patient'}
-                            </button>
-                          )}
-                          {/* Reset Password Button for existing portal accounts */}
-                          {canManagePortal && p.has_portal_account && (
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              title="Reset Portal Password"
-                              onClick={(e) => handleResetPortalPassword(p, e)}
-                              disabled={portalResetting === p.id}
-                              style={{ padding: '4px 8px', fontSize: '0.72rem', gap: 3, color: '#7c3aed', borderColor: '#ede9fe', whiteSpace: 'nowrap' }}
-                            >
-                              <RefreshCw size={12} /> {portalResetting === p.id ? '…' : 'Reset Pwd'}
-                            </button>
-                          )}
-                          {/* View Button */}
+                      <td style={{ maxWidth: 165 }}>
+                        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }} title={derivedService}>
+                          {derivedService}
+                        </div>
+                      </td>
+                      <td style={{ color: '#334155' }}>{p.care_manager_name || 'Unassigned'}</td>
+                      <td>{transportText}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>{p.admission_date || '—'}</td>
+                      <td>{p.required_shift_display || p.required_shift || '—'}</td>
+                      <td>
+                        <span className={`badge ${p.is_active ? 'badge-green' : 'badge-grey'}`} style={{ fontSize: '0.66rem', padding: '1px 6px' }}>
+                          {p.is_active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`badge ${pct >= 70 ? 'badge-green' : pct >= 40 ? 'badge-amber' : 'badge-grey'}`} style={{ fontSize: '0.66rem', padding: '1px 6px' }}>
+                          {pct}%
+                        </span>
+                      </td>
+                      <td className="pt-frozen-right" style={{ textAlign: 'right' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                           <button
-                            className="btn btn-ghost btn-sm"
-                            title="View Patient 360 Profile (V)"
+                            type="button"
+                            className="pt-sheet-icon-btn pt-sheet-icon-btn--primary"
+                            title="Open Patient File"
                             onClick={() => handlePatientClick(p)}
-                            style={{ padding: '4px 8px', fontSize: '0.75rem', gap: 4, color: 'var(--primary)' }}
                           >
-                            <Eye size={13} /> View
+                            <Eye size={13} /> <span>File</span>
                           </button>
-                          {/* Print Vitals Report Button */}
-                          <UniversalPrintButton
-                            type="vitals_history"
-                            data={{ patient: p, vitals: (useStore.getState().vitals || []).filter(v => v.patient_id === p.id) }}
-                            label="Vitals"
-                            variant="ghost"
-                            size="sm"
-                          />
-                          {/* Edit Button */}
                           {canEditPatient && (
                             <button
-                              className="btn btn-ghost btn-sm"
-                              title="Assign Staff Duty & Transport"
-                              onClick={() => navigateWithTarget({ page: 'staff-duties', dutyPatientId: p.id })}
-                              style={{ padding: '4px 8px', fontSize: '0.75rem', gap: 4, color: '#0f766e', borderColor: '#ccfbf1' }}
-                            >
-                              <Calendar size={13} /> Assign Duty
-                            </button>
-                          )}
-                          {canEditPatient && (
-                            <button
-                              className="btn btn-ghost btn-sm"
+                              type="button"
+                              className="pt-sheet-icon-btn"
                               title="Edit Patient Record"
                               onClick={() => setEditingPatient(p)}
-                              style={{ padding: '4px 8px', fontSize: '0.75rem', gap: 4, color: '#b87320', borderColor: '#fef3c7' }}
+                              style={{ color: '#B45309' }}
                             >
-                              <Edit3 size={13} /> Edit
+                              <Edit3 size={13} />
                             </button>
                           )}
-                          {/* Delete Button */}
-                          {canDeletePatient && (
+                          {canEditPatient && (
                             <button
-                              className="btn btn-danger btn-sm"
-                              title="Delete Patient Record"
-                              onClick={(e) => handleDeletePatient(p, e)}
-                              style={{ padding: '4px 8px', fontSize: '0.75rem', gap: 4 }}
+                              type="button"
+                              className="pt-sheet-icon-btn"
+                              title="Assign Duty"
+                              onClick={() => navigateWithTarget({ page: 'staff-duties', dutyPatientId: p.id })}
+                              style={{ color: '#0F766E' }}
                             >
-                              <Trash2 size={13} /> Delete
+                              <Calendar size={13} />
+                            </button>
+                          )}
+                          {canManagePortal && !p.has_portal_account && (
+                            <button
+                              type="button"
+                              className="pt-sheet-icon-btn"
+                              title="Create Family Portal Account"
+                              onClick={(e) => handleCreatePortalLogin(p, e)}
+                              disabled={portalCreating === p.id}
+                              style={{ color: '#0D9488' }}
+                            >
+                              <UserCheck size={13} />
+                            </button>
+                          )}
+                          {canManagePortal && p.has_portal_account && (
+                            <button
+                              type="button"
+                              className="pt-sheet-icon-btn"
+                              title="Reset Family Portal Password"
+                              onClick={(e) => handleResetPortalPassword(p, e)}
+                              disabled={portalResetting === p.id}
+                              style={{ color: '#6D28D9' }}
+                            >
+                              <RefreshCw size={13} />
                             </button>
                           )}
                         </div>
@@ -428,31 +688,31 @@ export default function Patients() {
             </tbody>
           </table>
         </div>
-      </div>
       ) : (
-      <div className="card">
-        <div className="data-table-wrap">
-          <table className="data-table">
+        <div className="pt-sheet-wrap">
+          <table className="pt-sheet-table">
             <thead>
               <tr>
-                <th>Booking #</th>
-                <th>Patient</th>
+                <th className="pt-frozen-col">Patient (Booking #)</th>
+                <th>MR #</th>
+                <th>Phone</th>
                 <th>Service</th>
+                <th>Requested Item</th>
                 <th>Scheduled (PKT)</th>
                 <th>Assigned Staff</th>
                 <th>Notes</th>
                 <th>Status</th>
-                <th style={{ textAlign: 'center' }}>Actions</th>
+                <th className="pt-frozen-right" style={{ textAlign: 'right' }}>Actions</th>
               </tr>
             </thead>
             <tbody>
               {filteredShortTerm.length === 0 ? (
                 <tr>
-                  <td colSpan="8" style={{ textAlign: 'center', padding: '48px 20px', color: 'var(--status-grey)' }}>
-                    <div style={{ fontWeight: 600, fontSize: '1rem', color: 'var(--teal-800)', marginBottom: 6 }}>
+                  <td colSpan="10" style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--status-grey)' }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--teal-800)', marginBottom: 4 }}>
                       No Short-Term Services Found
                     </div>
-                    <p style={{ fontSize: '0.85rem', margin: 0 }}>
+                    <p style={{ fontSize: '0.82rem', margin: 0 }}>
                       {search || statusFilter !== 'all' || (shortTermPeriod && shortTermPeriod !== 'all')
                         ? 'No short-term service bookings match the active filters.'
                         : 'No short-term services recorded yet. Click "Add Short-Term Service" above to book one.'}
@@ -460,7 +720,7 @@ export default function Patients() {
                   </td>
                 </tr>
               ) : (
-                filteredShortTerm.map((b) => {
+                filteredShortTerm.map((b, idx) => {
                   const patientId = b.patient_id || b.patient?.id || b.patient;
                   const alreadyLongTerm = b.patient_care_type === 'LONG_TERM';
                   let schedLabel = '—';
@@ -481,57 +741,64 @@ export default function Patients() {
                   return (
                     <tr
                       key={b.id}
+                      className={`pt-sheet-row ${idx % 2 === 0 ? 'pt-zebra-even' : 'pt-zebra-odd'}`}
                       onClick={() => setSelectedServiceBooking(b)}
                       style={{ cursor: 'pointer' }}
                     >
-                      <td className="ts">#{b.id}</td>
-                      <td>
-                        <div style={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                          <span>{b.patient_name || 'Patient'}</span>
+                      <td className="pt-frozen-col">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, overflow: 'hidden' }}>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '0.71rem', color: '#6D28D9', fontWeight: 700, flexShrink: 0 }}>
+                            #{b.id}
+                          </span>
+                          <span style={{ fontWeight: 700, color: '#1E1B4B', overflow: 'hidden', textOverflow: 'ellipsis' }} title={b.patient_name || 'Patient'}>
+                            {b.patient_name || 'Patient'}
+                          </span>
                           {b.patient_has_clinical_records && (
-                            <span className="badge badge-amber" style={{ fontSize: '0.66rem' }}>
-                              Has earlier clinical records
+                            <span className="badge badge-amber" style={{ fontSize: '0.62rem', padding: '0 4px', flexShrink: 0 }} title="Has earlier clinical records">
+                              Prior Rx
                             </span>
                           )}
                         </div>
-                        <div style={{ fontSize: '0.74rem', color: 'var(--status-grey)' }}>
-                          {b.patient_mr || 'MR-N/A'}{b.patient_phone ? ` · ${b.patient_phone}` : ''}
+                      </td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem', color: '#475569' }}>{b.patient_mr || 'MR-N/A'}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>{b.patient_phone || '—'}</td>
+                      <td style={{ fontWeight: 600, color: '#334155' }}>{b.service_type_display || b.service_type}</td>
+                      <td style={{ maxWidth: 165 }}>
+                        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis' }} title={b.requested_item || '—'}>
+                          {b.requested_item || '—'}
                         </div>
                       </td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.74rem' }}>{schedLabel}</td>
+                      <td>{b.staff_name || b.assigned_staff_name || 'Unassigned'}</td>
                       <td>
-                        <div style={{ fontWeight: 600, fontSize: '0.84rem' }}>{b.service_type_display || b.service_type}</div>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--status-grey)' }}>{b.requested_item || '—'}</div>
-                      </td>
-                      <td className="ts" style={{ fontSize: '0.82rem' }}>{schedLabel}</td>
-                      <td style={{ fontSize: '0.84rem' }}>{b.staff_name || b.assigned_staff_name || 'Unassigned'}</td>
-                      <td>
-                        <span className="badge badge-teal" style={{ fontSize: '0.72rem' }}>
+                        <span className="badge badge-teal" style={{ fontSize: '0.66rem', padding: '1px 6px' }}>
                           {b.service_notes_count || 0} note{(b.service_notes_count || 0) === 1 ? '' : 's'}
                         </span>
                       </td>
                       <td>
-                        <span className={`badge ${STATUS_BADGE_MAP[b.status] || 'badge-grey'}`} style={{ fontSize: '0.7rem' }}>
+                        <span className={`badge ${STATUS_BADGE_MAP[b.status] || 'badge-grey'}`} style={{ fontSize: '0.66rem', padding: '1px 6px' }}>
                           {b.status_display || b.status}
                         </span>
                       </td>
-                      <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
-                        <div style={{ display: 'flex', justifyContent: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <td className="pt-frozen-right" style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                           <button
                             type="button"
-                            className="btn btn-ghost btn-sm"
+                            className="pt-sheet-icon-btn"
+                            title="Details & Assign Staff"
                             onClick={() => setSelectedServiceBooking(b)}
-                            style={{ padding: '4px 9px', fontSize: '0.74rem', gap: 4, color: 'var(--primary)' }}
+                            style={{ width: 'auto', padding: '0 8px', gap: 4, fontSize: '0.72rem', fontWeight: 700, color: '#4338CA' }}
                           >
-                            <Eye size={13} /> Details
+                            <Eye size={13} /> <span>Details</span>
                           </button>
                           {canConvertLongTerm && !alreadyLongTerm && patientId && (
                             <button
                               type="button"
-                              className="btn btn-primary btn-sm"
+                              className="pt-sheet-icon-btn pt-sheet-icon-btn--primary"
+                              title="Admit as Long-Term Patient"
                               onClick={() => setAdmitTarget({ patientId, patientName: b.patient_name || 'this patient' })}
-                              style={{ padding: '4px 9px', fontSize: '0.74rem', gap: 4 }}
                             >
-                              <UserPlus size={13} /> Admit as long term
+                              <UserPlus size={13} /> <span>Admit LT</span>
                             </button>
                           )}
                         </div>
@@ -543,8 +810,34 @@ export default function Patients() {
             </tbody>
           </table>
         </div>
-      </div>
       )}
+
+        {/* Sheet Footer */}
+        <div
+          style={{
+            padding: '7px 14px',
+            background: '#F8FAFC',
+            borderTop: '1px solid #E2E8F0',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontSize: '0.74rem',
+            color: '#475569',
+            fontWeight: 600,
+          }}
+        >
+          <span>
+            {isShortTermTab
+              ? <>Showing <strong>{filteredShortTerm.length}</strong> of <strong>{careCounts.shortTerm}</strong> short-term services</>
+              : <>Showing <strong>{filteredLongTerm.length}</strong> of <strong>{careCounts.longTerm}</strong> long-term patients</>}
+          </span>
+          <span>
+            {isShortTermTab
+              ? 'Click any row or Details to assign clinical staff or log service notes'
+              : 'Click patient name or File to open Long-Term Medical File'}
+          </span>
+        </div>
+      </div>
 
       {selected && <PatientDetail patient={selected} bookings={bookings} onClose={() => setSelected(null)} />}
       {showAddModal && (
@@ -688,14 +981,14 @@ function PatientDetail({ patient, bookings, onClose }) {
               <div className="grid-2" style={{ gap: 12, marginBottom: 16 }}>
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '0.875rem', color: 'var(--teal-700)', marginBottom: 8 }}>Demographics</div>
-                  <div className="info-row"><span className="info-label">Date of Birth</span><span className="info-value ts">{patient.date_of_birth}</span></div>
+                  <div className="info-row"><span className="info-label">Date of Birth</span><span className="info-value ts">{patient.date_of_birth || '—'}</span></div>
                   <div className="info-row"><span className="info-label">Blood Type</span><span className="info-value">{patient.blood_type || '—'}</span></div>
                   <div className="info-row"><span className="info-label">Phone</span><span className="info-value">{patient.phone}</span></div>
                   <div className="info-row"><span className="info-label">Address</span><span className="info-value" style={{ fontSize: '0.8rem' }}>{patient.address}</span></div>
                 </div>
                 <div>
                   <div style={{ fontWeight: 700, fontSize: '0.875rem', color: 'var(--teal-700)', marginBottom: 8 }}>Clinical</div>
-                  <div className="info-row"><span className="info-label">Diagnosis</span><span className="info-value" style={{ fontSize: '0.82rem' }}>{patient.primary_diagnosis}</span></div>
+                  <div className="info-row"><span className="info-label">Diagnosis</span><span className="info-value" style={{ fontSize: '0.82rem' }}>{patient.primary_diagnosis || '—'}</span></div>
                   <div className="info-row"><span className="info-label">Allergies</span><span className="info-value">{getAllergyInfo(patient.allergy_status, patient.allergies).fullLabel}</span></div>
                   <div className="info-row"><span className="info-label">Care Manager</span><span className="info-value">{patient.care_manager_name}</span></div>
                 </div>

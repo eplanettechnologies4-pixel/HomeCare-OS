@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   User, Phone, MapPin, Heart, AlertTriangle, Upload, X, CheckCircle,
   Shield, FileText, Clock, Stethoscope, HeartPulse, CreditCard, FileCheck,
-  Eye, EyeOff, RefreshCw, KeyRound, Copy, UserCheck
+  RefreshCw, KeyRound, Copy, UserCheck, Car, XCircle
 } from 'lucide-react';
 import useStore from '../store/useStore';
+import { apiFetch } from '../services/api';
 import LocationPicker from './LocationPicker';
 import ScheduleDutyModal from './ScheduleDutyModal';
 import { SERVICE_CATEGORIES, getItemsByCategory, findCatalogItem, PHARMACY_REQUIREMENTS_NOTE } from '../data/serviceCatalog';
@@ -19,12 +20,6 @@ function slugUsername(name) {
     .slice(0, 2)
     .join('.')
     .slice(0, 20) || 'patient';
-}
-
-// ── Utility: generate a random password ───────────────────────────────────
-function generatePassword() {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789@#!';
-  return Array.from({ length: 10 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
 }
 
 export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM' }) {
@@ -48,22 +43,27 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
     fetchCatalog();
   }, [fetchStaff, fetchPatients, fetchCatalog]);
 
-  const careManagers = staff.filter(s => s.role === 'care_manager' || s.role === 'doctor');
+  const careManagers = staff.filter(s => s.is_active && ['care_manager', 'doctor', 'branch_manager', 'admin'].includes(s.role));
+  const supervisors = staff.filter(s => s.is_active && ['admin', 'care_manager', 'doctor', 'nurse'].includes(s.role));
+  const drivers = staff.filter(s => s.is_active && s.role === 'delivery_rider');
 
-  // Full Standardized Intake State (13 Required + 4 Optional)
+  // Full Standardized Intake State
   const [form, setForm] = useState({
     // Demographics & Location
     patient_name: '',
     patient_age: '',
     patient_dob: '',
     gender: 'M',
+    national_id: '',
     phone: '',
     email: '',
     address: '',
+    area_city: '',
     latitude: 33.5700,
     longitude: 73.1500,
     emergency_contact_name: '',
     emergency_contact_phone: '',
+    emergency_contact_relation: '',
     blood_type: 'O+',
 
     // Clinical Intake
@@ -72,6 +72,16 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
     has_prescription: true,
     consult_doctor_needed: false,
     prescription_name: '',
+
+    // Admission & Team Defaults (Long Term)
+    admission_date: isLongTermDefault ? new Date().toISOString().split('T')[0] : '',
+    expected_end_date: '',
+    nurses_needed: '',
+    required_shift: isLongTermDefault ? 'morning' : '',
+    services_needed: '',
+    default_supervisor_id: '',
+    default_driver_id: '',
+    default_transport_mode: 'none',
 
     // Required Service, Shift & Payment
     service_type: isLongTermDefault ? 'long_term' : 'doctors',
@@ -88,7 +98,7 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
     shift_frequency: isLongTermDefault ? 'monthly' : 'once',
     payment_method: 'cash_on_delivery',
     amount: isLongTermDefault ? '' : '3500',
-    care_manager_id: careManagers[0]?.id || '',
+    care_manager_id: '',
 
     // Optional Preferences
     gender_preference: 'any',
@@ -97,23 +107,63 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
     notes: '',
   });
 
-  const [prescriptionPreview, setPrescriptionPreview] = useState(null);
-  const [validationError, setValidationError]         = useState('');
-  const [duplicateWarning, setDuplicateWarning]       = useState('');
-  const [isSubmitting, setIsSubmitting]               = useState(false);
+  const [prescriptionFile, setPrescriptionFile]         = useState(null);
+  const [prescriptionPreview, setPrescriptionPreview]   = useState(null);
+  const [validationError, setValidationError]           = useState('');
+  const [duplicateWarning, setDuplicateWarning]         = useState('');
+  const [isSubmitting, setIsSubmitting]                 = useState(false);
   const [includeInitialBooking, setIncludeInitialBooking] = useState(false);
-  const [showScheduleDuty, setShowScheduleDuty]       = useState(false);
+  const [showScheduleDuty, setShowScheduleDuty]         = useState(false);
 
-  // ── Portal Credentials State ───────────────────────────────────────────────
+  // ── Portal Credentials State (server generates password via secrets) ───────
   const [portalForm, setPortalForm] = useState({
     create_portal_account: true,
     portal_username: '',
-    portal_password: generatePassword(),
-    show_password: false,
     copied: false,
   });
-  const [createdPortalCreds, setCreatedPortalCreds] = useState(null); // { username, password } shown after creation
   const [createdPatientForNav, setCreatedPatientForNav] = useState(null);
+  const [stepReport, setStepReport]                     = useState(null);
+  const [retryingStep, setRetryingStep]                 = useState('');
+
+  const isLongTerm = (form.care_type || 'SHORT_TERM') === 'LONG_TERM';
+
+  // Profile completeness percentage across optional admission fields
+  const completenessPct = useMemo(() => {
+    const optionalChecks = isLongTerm
+      ? [
+          Boolean(form.patient_dob || form.patient_age),
+          Boolean(form.national_id.trim()),
+          Boolean(form.email.trim()),
+          Boolean(form.area_city.trim()),
+          Boolean(form.emergency_contact_name.trim()),
+          Boolean(form.emergency_contact_phone.trim()),
+          Boolean(form.emergency_contact_relation.trim()),
+          Boolean(form.admission_date),
+          Boolean(form.expected_end_date),
+          Boolean(form.consultant_name.trim()),
+          Boolean(form.nurses_needed),
+          Boolean(form.required_shift),
+          Boolean(form.care_manager_id),
+          Boolean(form.default_supervisor_id),
+          Boolean(form.default_driver_id || (form.default_transport_mode && form.default_transport_mode !== 'none')),
+          Boolean(form.notes.trim()),
+          Boolean(prescriptionFile),
+        ]
+      : [
+          Boolean(form.patient_dob || form.patient_age),
+          Boolean(form.national_id.trim()),
+          Boolean(form.email.trim()),
+          Boolean(form.area_city.trim()),
+          Boolean(form.diagnosis.trim()),
+          Boolean(form.emergency_contact_name.trim()),
+          Boolean(form.emergency_contact_phone.trim()),
+          Boolean(form.emergency_contact_relation.trim()),
+          Boolean(form.notes.trim()),
+          Boolean(prescriptionFile),
+        ];
+    const filled = optionalChecks.filter(Boolean).length;
+    return Math.round((filled / optionalChecks.length) * 100);
+  }, [form, isLongTerm, prescriptionFile]);
 
   // Auto-generate username from patient name
   useEffect(() => {
@@ -301,34 +351,130 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
     }));
   };
 
+  const uploadPrescriptionDocument = async (patientId) => {
+    if (!prescriptionFile) return { status: 'skipped' };
+    try {
+      const fd = new FormData();
+      fd.append('title', `Prescription — ${form.patient_name.trim() || `Patient #${patientId}`}`);
+      fd.append('file', prescriptionFile);
+      fd.append('category', 'Prescription');
+      fd.append('owner_type', 'patient');
+      fd.append('patient', String(patientId));
+      const res = await apiFetch('/documents/', { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        return { status: 'success', data };
+      }
+      const errMsg = data.detail || data.error || data.file?.[0] || `Upload failed (${res.status})`;
+      return { status: 'failed', error: errMsg };
+    } catch (err) {
+      return { status: 'failed', error: err?.message || 'Network error uploading prescription.' };
+    }
+  };
+
+  const buildBookingPayload = (patientId, careType) => {
+    const selectedCm = careManagers.find((cm) => String(cm.id) === String(form.care_manager_id));
+    const amt = Number(form.amount) || 2500;
+    const paid = form.payment_method === 'advance' ? amt : 0;
+    return {
+      patient_id: Number(patientId),
+      service_type: form.service_type || (careType === 'LONG_TERM' ? 'long_term' : 'short_service'),
+      care_type: careType,
+      requested_item: form.requested_item || '',
+      service_mode: form.service_mode || '',
+      provider_level: form.provider_level || '',
+      shift_role: form.shift_role || '',
+      rental_period: form.rental_period || '',
+      estimated_price: form.estimated_price !== null && form.estimated_price !== undefined ? Number(form.estimated_price) : null,
+      scheduled_time: form.scheduled_time ? new Date(form.scheduled_time).toISOString() : new Date().toISOString(),
+      shift_duration: form.shift_duration || '4_hours',
+      shift_frequency: form.shift_frequency || 'once',
+      payment_method: form.payment_method || 'cash_on_delivery',
+      status: 'pending',
+      payment_status: form.payment_method === 'advance' ? 'advance' : 'pending',
+      address: form.address,
+      latitude: form.latitude,
+      longitude: form.longitude,
+      patient_dob: form.patient_dob || null,
+      patient_age: form.patient_age ? Number(form.patient_age) : null,
+      emergency_contact_name: form.emergency_contact_name || '',
+      emergency_contact_phone: form.emergency_contact_phone || '',
+      email: form.email || '',
+      diagnosis: form.diagnosis || '',
+      allergies: (form.allergies || '').trim() || 'NKDA',
+      has_prescription: !!form.has_prescription,
+      consult_doctor_needed: !!form.consult_doctor_needed,
+      gender_preference: form.gender_preference || 'any',
+      consultant_name: form.consultant_name || '',
+      consultant_details: form.consultant_details || '',
+      notes: form.delivery_charge ? `${form.notes || ''} [Delivery Charge: PKR ${form.delivery_charge}]`.trim() : (form.notes || ''),
+      amount: amt,
+      amount_paid: paid,
+      care_manager_name: selectedCm?.full_name || 'Unassigned',
+    };
+  };
+
+  const handleRetryStep = async (stepKey) => {
+    if (!stepReport?.patient) return;
+    const pid = stepReport.patient.id;
+    const careType = stepReport.patient.care_type || form.care_type || 'SHORT_TERM';
+    setRetryingStep(stepKey);
+    try {
+      if (stepKey === 'prescription') {
+        const res = await uploadPrescriptionDocument(pid);
+        setStepReport((prev) => ({ ...prev, prescription: res }));
+      } else if (stepKey === 'booking') {
+        const bRes = await createBooking(buildBookingPayload(pid, careType));
+        setStepReport((prev) => ({
+          ...prev,
+          booking: bRes.success
+            ? { status: 'success', data: bRes.data }
+            : { status: 'failed', error: bRes.error || 'Could not create initial booking.' },
+        }));
+      } else if (stepKey === 'portal') {
+        const uRes = await createPatientPortalUser(pid, portalForm.portal_username.trim() || undefined);
+        setStepReport((prev) => ({
+          ...prev,
+          portal: uRes.success
+            ? { status: 'success', data: uRes.data }
+            : { status: 'failed', error: uRes.error || 'Could not create family portal account.' },
+        }));
+      }
+    } finally {
+      setRetryingStep('');
+    }
+  };
+
   const handleSubmit = async (e) => {
     if (e?.preventDefault) e.preventDefault();
     const goToStaffDuties = Boolean(e?.goToStaffDuties || e?.scheduleAfterSave);
     setValidationError('');
 
-    // Core Patient Registration Validation (Step 1 of 2)
+    const effCareType = form.care_type || 'SHORT_TERM';
+
+    // Required to save: full name, phone, address, care type; diagnosis required only for LONG_TERM. Age/DOB optional.
     if (!form.patient_name.trim()) {
-      setValidationError('1. Patient Name is required.');
-      return;
-    }
-    if (!form.patient_age || !form.patient_dob) {
-      setValidationError('2. Patient Age and Date of Birth (DOB) are required.');
+      setValidationError('Patient Full Name is required.');
       return;
     }
     if (!form.phone.trim()) {
-      setValidationError('3. Patient Contact Number is required.');
+      setValidationError('Patient Contact Number is required.');
       return;
     }
     if (!form.address.trim()) {
-      setValidationError('4. Home Address is required.');
+      setValidationError('Home Address is required.');
       return;
     }
-    if (!form.diagnosis.trim()) {
-      setValidationError('5. Diagnosis or Medical Condition is required.');
+    if (!effCareType) {
+      setValidationError('Service Classification (Care Type) is required.');
+      return;
+    }
+    if (effCareType === 'LONG_TERM' && !form.diagnosis.trim()) {
+      setValidationError('Diagnosis or Medical Condition is required for Long Term patients.');
       return;
     }
     if (includeInitialBooking && !form.scheduled_time) {
-      setValidationError('Start Date and Time is required when creating an upfront booking.');
+      setValidationError('Start Date and Time is required when creating an initial service booking.');
       return;
     }
 
@@ -338,17 +484,18 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
       const nameParts = form.patient_name.trim().split(/\s+/);
       const first_name = nameParts[0] || 'Unknown';
       const last_name = nameParts.slice(1).join(' ') || '.';
-      const selectedCm = careManagers.find((cm) => String(cm.id) === String(form.care_manager_id));
 
       // 1. Create Patient Record in EMR
       const patientPayload = {
         first_name,
         last_name,
-        date_of_birth: form.patient_dob,
+        date_of_birth: form.patient_dob || null,
         gender: form.gender || 'M',
+        national_id: form.national_id.trim(),
         phone: form.phone.trim(),
         email: form.email.trim() || '',
         address: form.address.trim(),
+        area_city: form.area_city.trim(),
         latitude: parseFloat(form.latitude) || 33.57,
         longitude: parseFloat(form.longitude) || 73.15,
         primary_diagnosis: form.diagnosis.trim(),
@@ -356,11 +503,26 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
         blood_type: form.blood_type || '',
         emergency_contact_name: (form.emergency_contact_name || '').trim(),
         emergency_contact_phone: (form.emergency_contact_phone || '').trim(),
-        emergency_contact_relation: 'Emergency Contact',
+        emergency_contact_relation: (form.emergency_contact_relation || '').trim(),
         assigned_care_manager: form.care_manager_id ? Number(form.care_manager_id) : null,
-        care_type: form.care_type || (form.service_type === 'long_term' ? 'LONG_TERM' : 'SHORT_TERM'),
+        care_type: effCareType,
+        staff_gender_preference: form.gender_preference || 'any',
+        special_instructions: form.notes.trim(),
         is_active: true,
       };
+
+      if (effCareType === 'LONG_TERM') {
+        patientPayload.admission_date = form.admission_date || null;
+        patientPayload.expected_end_date = form.expected_end_date || null;
+        patientPayload.referring_doctor = form.consultant_name.trim();
+        patientPayload.referring_doctor_details = form.consultant_details.trim();
+        patientPayload.nurses_needed = form.nurses_needed ? Number(form.nurses_needed) : null;
+        patientPayload.required_shift = form.required_shift || null;
+        patientPayload.services_needed = (form.services_needed || '').trim();
+        patientPayload.default_supervisor = form.default_supervisor_id ? Number(form.default_supervisor_id) : null;
+        patientPayload.default_driver = form.default_driver_id ? Number(form.default_driver_id) : null;
+        patientPayload.default_transport_mode = form.default_transport_mode || 'none';
+      }
 
       const pRes = await createPatient(patientPayload);
       if (!pRes.success || !pRes.data) {
@@ -372,164 +534,206 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
       const createdPatient = pRes.data;
       const patientId = createdPatient.id;
 
-      // 2. Optional Upfront Initial Booking (Step 2 Staff Duties normally handles assignment & roster/shift creation)
-      if (includeInitialBooking) {
-        const amt = Number(form.amount) || 2500;
-        const paid = form.payment_method === 'advance' ? amt : 0;
-
-        const bookingPayload = {
-          patient_id: Number(patientId),
-          service_type: form.service_type || (patientPayload.care_type === 'LONG_TERM' ? 'long_term' : 'short_service'),
-          care_type: patientPayload.care_type,
-          requested_item: form.requested_item || '',
-          service_mode: form.service_mode || '',
-          provider_level: form.provider_level || '',
-          shift_role: form.shift_role || '',
-          rental_period: form.rental_period || '',
-          estimated_price: form.estimated_price !== null && form.estimated_price !== undefined ? Number(form.estimated_price) : null,
-          scheduled_time: form.scheduled_time ? new Date(form.scheduled_time).toISOString() : new Date().toISOString(),
-          shift_duration: form.shift_duration || '4_hours',
-          shift_frequency: form.shift_frequency || 'once',
-          payment_method: form.payment_method || 'cash_on_delivery',
-          status: 'pending',
-          payment_status: form.payment_method === 'advance' ? 'advance' : 'pending',
-          address: form.address,
-          latitude: form.latitude,
-          longitude: form.longitude,
-          patient_dob: form.patient_dob,
-          patient_age: Number(form.patient_age) || 60,
-          emergency_contact_name: form.emergency_contact_name || '',
-          emergency_contact_phone: form.emergency_contact_phone || '',
-          email: form.email || '',
-          diagnosis: form.diagnosis,
-          allergies: (form.allergies || '').trim() || 'NKDA',
-          has_prescription: !!form.has_prescription,
-          consult_doctor_needed: !!form.consult_doctor_needed,
-          gender_preference: form.gender_preference || 'any',
-          consultant_name: form.consultant_name || '',
-          consultant_details: form.consultant_details || '',
-          notes: form.delivery_charge ? `${form.notes || ''} [Delivery Charge: PKR ${form.delivery_charge}]`.trim() : (form.notes || ''),
-          amount: amt,
-          amount_paid: paid,
-          care_manager_name: selectedCm?.full_name || 'Unassigned',
-        };
-
-        await createBooking(bookingPayload);
+      // 2. Upload Prescription Document (if file chosen)
+      let prescriptionResult = { status: 'skipped' };
+      if (form.has_prescription && prescriptionFile) {
+        prescriptionResult = await uploadPrescriptionDocument(patientId);
       }
 
-      // 3. Create Patient Portal Login (if enabled)
-      if (portalForm.create_portal_account && portalForm.portal_username && portalForm.portal_password) {
-        await createPatientPortalUser(
-          patientId,
-          portalForm.portal_username,
-          portalForm.portal_password,
-        );
+      // 3. Optional Initial Booking
+      let bookingResult = { status: 'skipped' };
+      if (includeInitialBooking) {
+        const bRes = await createBooking(buildBookingPayload(patientId, effCareType));
+        bookingResult = bRes.success
+          ? { status: 'success', data: bRes.data }
+          : { status: 'failed', error: bRes.error || 'Could not create initial booking.' };
+      }
+
+      // 4. Family Portal Account (server-generated password via secrets)
+      let portalResult = { status: 'skipped' };
+      if (portalForm.create_portal_account) {
+        const uRes = await createPatientPortalUser(patientId, portalForm.portal_username.trim() || undefined);
+        portalResult = uRes.success
+          ? { status: 'success', data: uRes.data }
+          : { status: 'failed', error: uRes.error || 'Could not create family portal account.' };
       }
 
       setIsSubmitting(false);
       setCreatedPatientForNav(createdPatient);
-      if (portalForm.create_portal_account) {
-        setCreatedPortalCreds({
-          username: portalForm.portal_username,
-          password: portalForm.portal_password,
-          patientName: form.patient_name,
-        });
-      } else if (goToStaffDuties) {
+
+      const anyFailed = [prescriptionResult, bookingResult, portalResult].some((r) => r.status === 'failed');
+      const hasPortalSuccess = portalResult.status === 'success';
+
+      if (!anyFailed && !hasPortalSuccess && goToStaffDuties) {
         if (onClose) onClose();
         setSelectedPatient(createdPatient);
-        navigateWithTarget({ page: 'staff-duties', dutyPatientId: createdPatient.id });
-      } else {
-        if (onClose) onClose();
-        setSelectedPatient(createdPatient);
-        navigateWithTarget({
-          page: createdPatient.care_type === 'LONG_TERM' ? 'patient-file' : 'patients',
-          patientsTab: createdPatient.care_type || 'SHORT_TERM',
-        });
+        navigateWithTarget({ page: 'staff-duties', dutyPatientId: createdPatient.id, staffDutiesTab: 'assign' });
+        return;
       }
+
+      setStepReport({
+        patient: createdPatient,
+        goToStaffDuties,
+        patientStep: { status: 'success' },
+        prescription: prescriptionResult,
+        booking: bookingResult,
+        portal: portalResult,
+      });
     } catch (err) {
       setIsSubmitting(false);
       setValidationError(err.message || 'Error onboarding patient. Please check your network.');
     }
   };
 
-  // ── Portal Credentials Confirmation Modal ─────────────────────────────────
-  if (createdPortalCreds) {
+  // ── Step-by-Step Save Results & One-Time Portal Credentials Modal ─────────
+  if (stepReport) {
+    const anyFailed = [stepReport.prescription, stepReport.booking, stepReport.portal].some((r) => r?.status === 'failed');
+    const portalData = stepReport.portal?.status === 'success' ? stepReport.portal.data : null;
+
+    const renderStepRow = (label, stepObj, retryKey) => {
+      if (!stepObj || stepObj.status === 'skipped') return null;
+      const ok = stepObj.status === 'success';
+      return (
+        <div
+          key={retryKey}
+          style={{
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10,
+            padding: '10px 12px', borderRadius: 8,
+            background: ok ? '#f0fdf4' : '#fef2f2',
+            border: `1px solid ${ok ? '#86efac' : '#fca5a5'}`,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flex: 1 }}>
+            {ok ? (
+              <CheckCircle size={16} style={{ color: '#16a34a', marginTop: 1, flexShrink: 0 }} />
+            ) : (
+              <XCircle size={16} style={{ color: '#dc2626', marginTop: 1, flexShrink: 0 }} />
+            )}
+            <div style={{ fontSize: '0.84rem' }}>
+              <div style={{ fontWeight: 700, color: ok ? '#14532d' : '#991b1b' }}>
+                {label}: {ok ? 'Saved' : 'Failed'}
+              </div>
+              {!ok && stepObj.error && (
+                <div style={{ fontSize: '0.76rem', color: '#b91c1c', marginTop: 2 }}>{stepObj.error}</div>
+              )}
+            </div>
+          </div>
+          {!ok && retryKey && (
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              disabled={retryingStep === retryKey}
+              onClick={() => handleRetryStep(retryKey)}
+              style={{ borderColor: '#dc2626', color: '#dc2626', flexShrink: 0 }}
+            >
+              <RefreshCw size={12} /> {retryingStep === retryKey ? 'Retrying…' : 'Retry'}
+            </button>
+          )}
+        </div>
+      );
+    };
+
     return (
       <div className="modal-backdrop">
-        <div className="modal" style={{ width: 480 }}>
-          <div className="modal-header" style={{ background: 'linear-gradient(135deg, #0f766e, #115e59)', color: 'white' }}>
+        <div className="modal" style={{ width: 520 }}>
+          <div
+            className="modal-header"
+            style={{
+              background: anyFailed ? 'linear-gradient(135deg, #b45309, #92400e)' : 'linear-gradient(135deg, #0f766e, #115e59)',
+              color: 'white',
+            }}
+          >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <CheckCircle size={20} style={{ color: '#86efac' }} />
+              {anyFailed ? <AlertTriangle size={20} style={{ color: '#fde68a' }} /> : <CheckCircle size={20} style={{ color: '#86efac' }} />}
               <div>
-                <h3 style={{ margin: 0, color: 'white', fontFamily: 'var(--font-heading)' }}>Patient Registered Successfully</h3>
-                <div style={{ fontSize: '0.75rem', opacity: 0.8 }}>{createdPortalCreds.patientName} · Portal account created</div>
-              </div>
-            </div>
-          </div>
-          <div className="modal-body" style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <p style={{ margin: 0, fontSize: '0.88rem', color: '#374151' }}>
-              Share these credentials with the patient or their family so they can log into the <strong>Patient Portal</strong>.
-            </p>
-            {/* Credentials Box */}
-            <div style={{ background: '#f0fdf4', border: '1.5px solid #86efac', borderRadius: 10, padding: '16px 20px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div>
-                <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#15803d', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 6 }}>Username</div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <div style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '1.1rem', fontWeight: 800, color: '#065f46', background: 'white', padding: '8px 12px', borderRadius: 6, border: '1px solid #d1fae5' }}>
-                    {createdPortalCreds.username}
-                  </div>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => { navigator.clipboard.writeText(createdPortalCreds.username); }}
-                    title="Copy username"
-                  >
-                    <Copy size={14} />
-                  </button>
-                </div>
-              </div>
-              <div>
-                <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#15803d', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 6 }}>Password</div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <div style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '1.1rem', fontWeight: 800, color: '#065f46', background: 'white', padding: '8px 12px', borderRadius: 6, border: '1px solid #d1fae5' }}>
-                    {createdPortalCreds.password}
-                  </div>
-                  <button
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => { navigator.clipboard.writeText(createdPortalCreds.password); }}
-                    title="Copy password"
-                  >
-                    <Copy size={14} />
-                  </button>
+                <h3 style={{ margin: 0, color: 'white', fontFamily: 'var(--font-heading)' }}>
+                  {anyFailed ? 'Patient Saved — Some Steps Failed' : 'Patient Registered Successfully'}
+                </h3>
+                <div style={{ fontSize: '0.75rem', opacity: 0.85 }}>
+                  {stepReport.patient.full_name} ({stepReport.patient.mr_number})
                 </div>
               </div>
             </div>
-            <div style={{ fontSize: '0.78rem', color: '#6b7280', display: 'flex', alignItems: 'flex-start', gap: 6 }}>
-              <AlertTriangle size={13} style={{ flexShrink: 0, color: '#f59e0b', marginTop: 1 }} />
-              These credentials are shown <strong>only once</strong>. Please save or share them now. The password can be reset from the Patient 360 profile.
-            </div>
           </div>
+
+          <div className="modal-body" style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {renderStepRow('Patient Record', stepReport.patientStep, null)}
+            {renderStepRow('Prescription Upload', stepReport.prescription, 'prescription')}
+            {renderStepRow('Initial Service Booking', stepReport.booking, 'booking')}
+            {renderStepRow('Family Portal Account', stepReport.portal, 'portal')}
+
+            {portalData && (
+              <div style={{ background: '#f0fdf4', border: '1.5px solid #86efac', borderRadius: 10, padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12, marginTop: 4 }}>
+                <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#065f46' }}>
+                  One-Time Family Portal Credentials (Generated by Server)
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#15803d', textTransform: 'uppercase', marginBottom: 4 }}>Username</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '1rem', fontWeight: 800, color: '#065f46', background: 'white', padding: '6px 10px', borderRadius: 6, border: '1px solid #d1fae5' }}>
+                      {portalData.username}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => navigator.clipboard?.writeText(portalData.username)}
+                      title="Copy username"
+                    >
+                      <Copy size={14} />
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: '0.7rem', fontWeight: 800, color: '#15803d', textTransform: 'uppercase', marginBottom: 4 }}>Temporary Password</div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '1rem', fontWeight: 800, color: '#065f46', background: 'white', padding: '6px 10px', borderRadius: 6, border: '1px solid #d1fae5' }}>
+                      {portalData.password}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => navigator.clipboard?.writeText(portalData.password)}
+                      title="Copy password"
+                    >
+                      <Copy size={14} />
+                    </button>
+                  </div>
+                </div>
+                <div style={{ fontSize: '0.76rem', color: '#475569', display: 'flex', alignItems: 'flex-start', gap: 6 }}>
+                  <AlertTriangle size={13} style={{ flexShrink: 0, color: '#f59e0b', marginTop: 2 }} />
+                  <span>
+                    Shown <strong>only once</strong>. The family user will be required to change this temporary password at first login.
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="modal-footer" style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
             <button
               type="button"
               className="btn btn-primary"
               onClick={() => {
-                setCreatedPortalCreds(null);
+                const pat = stepReport.patient;
+                setStepReport(null);
                 if (onClose) onClose();
-                setSelectedPatient(createdPatientForNav);
-                navigateWithTarget({ page: 'staff-duties', dutyPatientId: createdPatientForNav?.id });
+                setSelectedPatient(pat);
+                navigateWithTarget({ page: 'staff-duties', dutyPatientId: pat?.id, staffDutiesTab: 'assign' });
               }}
             >
               Next: Assign Staff Duties →
             </button>
             <button
+              type="button"
               className="btn btn-outline"
               onClick={() => {
-                setCreatedPortalCreds(null);
+                const pat = stepReport.patient;
+                setStepReport(null);
                 if (onClose) onClose();
-                setSelectedPatient(createdPatientForNav);
+                setSelectedPatient(pat);
                 navigateWithTarget({
-                  page: createdPatientForNav?.care_type === 'LONG_TERM' ? 'patient-file' : 'patients',
-                  patientsTab: createdPatientForNav?.care_type || 'SHORT_TERM',
+                  page: pat?.care_type === 'LONG_TERM' ? 'patient-file' : 'patients',
+                  patientsTab: pat?.care_type || 'SHORT_TERM',
                 });
               }}
             >
@@ -557,6 +761,15 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
             </h2>
             <div style={{ fontSize: '0.78rem', color: 'var(--status-grey)', marginTop: 2 }}>
               Register patient details & classification first, then assign Staff, Care Manager & Transport in Staff Duties.
+            </div>
+            {/* Profile Completeness Indicator */}
+            <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ flex: 1, maxWidth: 220, height: 6, background: '#E2E8F0', borderRadius: 999, overflow: 'hidden' }}>
+                <div style={{ width: `${completenessPct}%`, height: '100%', background: completenessPct >= 70 ? '#0D9488' : '#7C3AED', transition: 'width 0.2s ease' }} />
+              </div>
+              <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#475569' }}>
+                Profile completeness: {completenessPct}%
+              </span>
             </div>
           </div>
           <button className="btn btn-ghost btn-icon" onClick={onClose} disabled={isSubmitting}><X size={16} /></button>
@@ -621,64 +834,31 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
             {portalForm.create_portal_account && (
               <>
                 <div style={{ fontSize: '0.78rem', color: '#047857', marginBottom: 12 }}>
-                  The patient or family will use these credentials to log into the <strong>Family Portal</strong> and view their EMR, vitals, reports, and rate nurses.
+                  The patient or family will use these credentials to log into the <strong>Family Portal</strong>. A strong temporary password is generated securely by the server and shown once after creation.
                 </div>
-                <div className="grid-2" style={{ gap: 10, marginBottom: 10 }}>
-                  {/* Username */}
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Portal Username</label>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <input
-                        type="text"
-                        className="form-input"
-                        value={portalForm.portal_username}
-                        onChange={(e) => setPortalForm((p) => ({ ...p, portal_username: e.target.value.toLowerCase().replace(/\s/g, '') }))}
-                        placeholder="auto.generated"
-                        style={{ fontFamily: 'var(--font-mono)', flex: 1 }}
-                      />
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-icon"
-                        title="Regenerate username"
-                        onClick={() => setPortalForm((p) => ({ ...p, portal_username: slugUsername(form.patient_name || 'patient') }))}
-                      >
-                        <RefreshCw size={14} />
-                      </button>
-                    </div>
-                  </div>
-                  {/* Password */}
-                  <div className="form-group" style={{ marginBottom: 0 }}>
-                    <label className="form-label">Portal Password</label>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <div style={{ position: 'relative', flex: 1 }}>
-                        <input
-                          type={portalForm.show_password ? 'text' : 'password'}
-                          className="form-input"
-                          value={portalForm.portal_password}
-                          onChange={(e) => setPortalForm((p) => ({ ...p, portal_password: e.target.value }))}
-                          style={{ fontFamily: 'var(--font-mono)', paddingRight: 36 }}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setPortalForm((p) => ({ ...p, show_password: !p.show_password }))}
-                          style={{ position: 'absolute', right: 8, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--status-grey)' }}
-                        >
-                          {portalForm.show_password ? <EyeOff size={14} /> : <Eye size={14} />}
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-icon"
-                        title="Generate new password"
-                        onClick={() => setPortalForm((p) => ({ ...p, portal_password: generatePassword(), show_password: true }))}
-                      >
-                        <RefreshCw size={14} />
-                      </button>
-                    </div>
+                <div className="form-group" style={{ marginBottom: 8 }}>
+                  <label className="form-label">Portal Username</label>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      type="text"
+                      className="form-input"
+                      value={portalForm.portal_username}
+                      onChange={(e) => setPortalForm((p) => ({ ...p, portal_username: e.target.value.toLowerCase().replace(/\s/g, '') }))}
+                      placeholder="auto.generated"
+                      style={{ fontFamily: 'var(--font-mono)', flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon"
+                      title="Regenerate username"
+                      onClick={() => setPortalForm((p) => ({ ...p, portal_username: slugUsername(form.patient_name || 'patient') }))}
+                    >
+                      <RefreshCw size={14} />
+                    </button>
                   </div>
                 </div>
                 <div style={{ fontSize: '0.72rem', color: '#047857', display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <CheckCircle size={11} /> Auto-generated from patient name. You can edit before saving.
+                  <CheckCircle size={11} /> Password will be generated server-side and must be changed on first login.
                 </div>
               </>
             )}
@@ -705,25 +885,23 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
               </div>
 
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Age (Years) *</label>
+                <label className="form-label">Age (Years) (Optional)</label>
                 <input
                   type="number"
                   className="form-input"
                   placeholder="65"
                   value={form.patient_age}
                   onChange={e => set('patient_age', e.target.value)}
-                  required
                 />
               </div>
 
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Date of Birth (DOB) *</label>
+                <label className="form-label">Date of Birth (Optional)</label>
                 <input
                   type="date"
                   className="form-input"
                   value={form.patient_dob}
                   onChange={e => set('patient_dob', e.target.value)}
-                  required
                 />
               </div>
             </div>
@@ -742,6 +920,17 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
               </div>
 
               <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">CNIC / B-Form (Optional)</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="61101-1234567-1"
+                  value={form.national_id}
+                  onChange={e => set('national_id', e.target.value)}
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Patient Email (Optional)</label>
                 <input
                   type="email"
@@ -751,21 +940,32 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
                   onChange={e => set('email', e.target.value)}
                 />
               </div>
+            </div>
 
-              <div className="grid-2" style={{ gap: 8, marginBottom: 0 }}>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Gender</label>
-                  <select className="form-select" value={form.gender} onChange={e => set('gender', e.target.value)}>
-                    <option value="M">Male</option>
-                    <option value="F">Female</option>
-                  </select>
-                </div>
-                <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Blood</label>
-                  <select className="form-select" value={form.blood_type} onChange={e => set('blood_type', e.target.value)}>
-                    {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map(bg => <option key={bg} value={bg}>{bg}</option>)}
-                  </select>
-                </div>
+            <div className="grid-3" style={{ gap: 10, marginBottom: 10 }}>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Area / City (Optional)</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="e.g. F-7, Islamabad"
+                  value={form.area_city}
+                  onChange={e => set('area_city', e.target.value)}
+                />
+              </div>
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Gender</label>
+                <select className="form-select" value={form.gender} onChange={e => set('gender', e.target.value)}>
+                  <option value="M">Male</option>
+                  <option value="F">Female</option>
+                </select>
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Blood Group</label>
+                <select className="form-select" value={form.blood_type} onChange={e => set('blood_type', e.target.value)}>
+                  {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map(bg => <option key={bg} value={bg}>{bg}</option>)}
+                </select>
               </div>
             </div>
 
@@ -787,28 +987,36 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
               required
             />
 
-            {/* Emergency Contact */}
-            <div className="grid-2" style={{ gap: 10 }}>
+            {/* Guardian / Emergency Contact */}
+            <div className="grid-3" style={{ gap: 10 }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Emergency Contact Name *</label>
+                <label className="form-label">Guardian / Contact Name</label>
                 <input
                   type="text"
                   className="form-input"
-                  placeholder="e.g. Asim Tariq (Son)"
+                  placeholder="e.g. Asim Tariq"
                   value={form.emergency_contact_name}
                   onChange={e => set('emergency_contact_name', e.target.value)}
-                  required
                 />
               </div>
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Emergency Contact Phone *</label>
+                <label className="form-label">Guardian Phone</label>
                 <input
                   type="text"
                   className="form-input"
                   placeholder="+92-333-9876543"
                   value={form.emergency_contact_phone}
                   onChange={e => set('emergency_contact_phone', e.target.value)}
-                  required
+                />
+              </div>
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Guardian Relation</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="e.g. Son, Daughter, Spouse"
+                  value={form.emergency_contact_relation}
+                  onChange={e => set('emergency_contact_relation', e.target.value)}
                 />
               </div>
             </div>
@@ -823,26 +1031,26 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
 
             <div className="grid-2" style={{ gap: 10, marginBottom: 10 }}>
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Diagnosis or Medical Condition *</label>
+                <label className="form-label">
+                  Diagnosis or Medical Condition {isLongTerm ? '*' : '(Optional for Short Term)'}
+                </label>
                 <input
                   type="text"
                   className="form-input"
                   placeholder="e.g. Post-CVA Rehabilitation, Hypertension, Stage II Bed Sore"
                   value={form.diagnosis}
                   onChange={e => set('diagnosis', e.target.value)}
-                  required
                 />
               </div>
 
               <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Allergies (Drug/Food) *</label>
+                <label className="form-label">Allergies (Drug/Food)</label>
                 <input
                   type="text"
                   className="form-input"
                   placeholder="e.g. Penicillin, NSAIDs (Default NKDA if none)"
                   value={form.allergies}
                   onChange={e => set('allergies', e.target.value)}
-                  required
                 />
               </div>
             </div>
@@ -900,6 +1108,7 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
                     onChange={(e) => {
                       if (e.target.files && e.target.files[0]) {
                         const file = e.target.files[0];
+                        setPrescriptionFile(file);
                         set('prescription_name', file.name);
                         if (file.type.startsWith('image/')) {
                           setPrescriptionPreview(URL.createObjectURL(file));
@@ -963,6 +1172,71 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
                 </select>
               </div>
             </div>
+
+            {isLongTerm && (
+              <div style={{ background: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: 10, padding: 12, marginBottom: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#1E1B4B', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                  Admission Schedule &amp; Team Defaults (Long Term)
+                </div>
+                <div className="grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Admission Date</label>
+                    <input type="date" className="form-input" value={form.admission_date} onChange={e => set('admission_date', e.target.value)} />
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Expected End Date</label>
+                    <input type="date" className="form-input" value={form.expected_end_date} onChange={e => set('expected_end_date', e.target.value)} />
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Required Shift</label>
+                    <select className="form-select" value={form.required_shift} onChange={e => set('required_shift', e.target.value)}>
+                      <option value="">Not specified</option>
+                      <option value="morning">Morning</option>
+                      <option value="night">Night</option>
+                      <option value="24h">24 Hours</option>
+                    </select>
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Nurses Needed</label>
+                    <input type="number" min="1" max="10" className="form-input" placeholder="e.g. 2" value={form.nurses_needed} onChange={e => set('nurses_needed', e.target.value)} />
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Default Shift Supervisor</label>
+                    <select className="form-select" value={form.default_supervisor_id} onChange={e => set('default_supervisor_id', e.target.value)}>
+                      <option value="">None</option>
+                      {supervisors.map(s => <option key={s.id} value={s.id}>{s.full_name} ({s.role_display || s.role})</option>)}
+                    </select>
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Default Transport Mode</label>
+                    <select className="form-select" value={form.default_transport_mode} onChange={e => set('default_transport_mode', e.target.value)}>
+                      <option value="none">No Transport Needed</option>
+                      <option value="company_daily">By Company Daily</option>
+                      <option value="by_patient">By Patient</option>
+                    </select>
+                  </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Default Driver</label>
+                    <select className="form-select" value={form.default_driver_id} onChange={e => set('default_driver_id', e.target.value)} disabled={form.default_transport_mode !== 'company_daily'}>
+                      <option value="">None</option>
+                      {drivers.map(d => <option key={d.id} value={d.id}>{d.full_name} ({d.phone || 'Driver'})</option>)}
+                    </select>
+                  </div>
+                </div>
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">Services Needed</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="e.g. 24h Skilled Nursing, Wound Dressing, Physiotherapy"
+                    value={form.services_needed}
+                    onChange={e => set('services_needed', e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
 
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: '0.84rem', fontWeight: 600, color: '#4C1D95', cursor: 'pointer', marginBottom: includeInitialBooking ? 12 : 0 }}>
               <input
@@ -1248,44 +1522,48 @@ export default function AddPatientModal({ onClose, initialCareType = 'SHORT_TERM
           {/* ── SECTION 4: OPTIONAL FIELDS & CLINICAL PREFERENCES ─────────────── */}
           <div>
             <div style={{ fontSize: '0.82rem', fontWeight: 800, color: 'var(--status-grey)', textTransform: 'uppercase', letterSpacing: '0.04em', marginBottom: 10 }}>
-              4. Optional Preferences & Consultant Details
+              4. {isLongTerm ? 'Preferences, Referring Doctor & Instructions' : 'Special Instructions'}
             </div>
 
-            <div className="grid-2" style={{ gap: 10, marginBottom: 10 }}>
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Staff Gender Preference (Optional)</label>
-                <select className="form-select" value={form.gender_preference} onChange={e => set('gender_preference', e.target.value)}>
-                  <option value="any">No Preference (First Available)</option>
-                  <option value="female">Female Staff Only</option>
-                  <option value="male">Male Staff Only</option>
-                </select>
-              </div>
+            {isLongTerm && (
+              <>
+                <div className="grid-2" style={{ gap: 10, marginBottom: 10 }}>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Staff Gender Preference (Optional)</label>
+                    <select className="form-select" value={form.gender_preference} onChange={e => set('gender_preference', e.target.value)}>
+                      <option value="any">No Preference (First Available)</option>
+                      <option value="female">Female Staff Only</option>
+                      <option value="male">Male Staff Only</option>
+                    </select>
+                  </div>
 
-              <div className="form-group" style={{ marginBottom: 0 }}>
-                <label className="form-label">Referring Consultant / Doctor Name (Optional)</label>
-                <input
-                  type="text"
-                  className="form-input"
-                  placeholder="e.g. Prof. Dr. Tariq Aziz (Cardiology)"
-                  value={form.consultant_name}
-                  onChange={e => set('consultant_name', e.target.value)}
-                />
-              </div>
-            </div>
+                  <div className="form-group" style={{ marginBottom: 0 }}>
+                    <label className="form-label">Referring Consultant / Doctor Name (Optional)</label>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="e.g. Prof. Dr. Tariq Aziz (Cardiology)"
+                      value={form.consultant_name}
+                      onChange={e => set('consultant_name', e.target.value)}
+                    />
+                  </div>
+                </div>
 
-            <div className="form-group" style={{ marginBottom: 10 }}>
-              <label className="form-label">Consultant Hospital / Contact Details (Optional)</label>
-              <input
-                type="text"
-                className="form-input"
-                placeholder="e.g. Shifa International Hospital, +92-51-8463000"
-                value={form.consultant_details}
-                onChange={e => set('consultant_details', e.target.value)}
-              />
-            </div>
+                <div className="form-group" style={{ marginBottom: 10 }}>
+                  <label className="form-label">Referring Doctor Hospital / Contact Details (Optional)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="e.g. Shifa International Hospital, +92-51-8463000"
+                    value={form.consultant_details}
+                    onChange={e => set('consultant_details', e.target.value)}
+                  />
+                </div>
+              </>
+            )}
 
             <div className="form-group" style={{ marginBottom: 0 }}>
-              <label className="form-label">Additional Instructions / Family Notes (Optional)</label>
+              <label className="form-label">Special Instructions / Family Notes (Optional)</label>
               <textarea
                 className="form-textarea"
                 placeholder="Specific entry instructions, gate pass code, pet at home, family preferences..."

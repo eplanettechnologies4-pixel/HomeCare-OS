@@ -89,7 +89,17 @@ def _batch_enrich_staff_list(items):
             if sid:
                 patient_set_by_staff.setdefault(sid, set()).add(pid)
 
-    # 4. Docs progress
+    # 4. Docs progress & Upcoming duties count (O(1) queries)
+    upcoming_duties_map = {
+        row['staff_id']: row['c']
+        for row in RosterAssignment.objects.filter(
+            staff_id__in=staff_ids,
+            date__gte=today,
+            is_published=True,
+            is_off=False,
+        ).values('staff_id').annotate(c=Count('id'))
+    }
+
     reqs = StaffRequirement.objects.filter(
         staff_id__in=staff_ids,
         requirement_type__is_active=True,
@@ -147,17 +157,24 @@ def _batch_enrich_staff_list(items):
         cm_count = cm_patient_counts.get(s.id, 0)
         s._precomputed_assigned_count = b_count + cm_count
 
-        # Docs progress
+        # Docs progress & Upcoming duties count
+        s._precomputed_upcoming_duties_count = upcoming_duties_map.get(s.id, 0)
         stage = getattr(s, 'lifecycle_stage', None)
         gate = 'trainee_to_probation' if stage == 'trainee' else ('probation_to_active' if stage == 'probation' else None)
         if gate:
             c_info = req_map.get((s.id, gate))
             if c_info and c_info['total'] > 0:
                 s._precomputed_docs_progress = f"Docs {c_info['completed']}/{c_info['total']}"
+                s._precomputed_docs_completed = c_info['completed']
+                s._precomputed_docs_required = c_info['total']
             else:
                 s._precomputed_docs_progress = None
+                s._precomputed_docs_completed = 0
+                s._precomputed_docs_required = 0
         else:
             s._precomputed_docs_progress = None
+            s._precomputed_docs_completed = 0
+            s._precomputed_docs_required = 0
 
 
 class StaffPagination(PageNumberPagination):
@@ -194,38 +211,31 @@ class StaffViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(items, many=True)
         return Response(serializer.data)
 
+    def _invalidate_user_sessions(self, target_user):
+        """Delete all active Django sessions belonging to target_user."""
+        if not target_user:
+            return 0
+        from django.contrib.sessions.models import Session
+        removed = 0
+        uid_str = str(target_user.id)
+        for sess in Session.objects.filter(expire_date__gte=timezone.now()):
+            try:
+                data = sess.get_decoded()
+                if str(data.get('_auth_user_id', '')) == uid_str:
+                    sess.delete()
+                    removed += 1
+            except Exception:
+                pass
+        return removed
+
     def destroy(self, request, *args, **kwargs):
-        staff = self.get_object()
-        has_linked_records = (
-            staff.bookings.exists() or
-            staff.backup_bookings.exists() or
-            staff.supervised_bookings.exists() or
-            staff.buddy_bookings.exists() or
-            staff.shift_buddy_bookings.exists() or
-            staff.driver_duty_bookings.exists() or
-            staff.roster_assignments.exists() or
-            staff.supervised_roster_assignments.exists() or
-            staff.buddy_roster_assignments.exists() or
-            staff.driver_roster_assignments.exists() or
-            staff.managed_patients.exists() or
-            staff.vitalsign_set.exists() or
-            staff.nursenote_set.exists() or
-            staff.mar_administrations.exists() or
-            staff.authored_doctor_notes.exists() or
-            staff.authored_physio_notes.exists() or
-            staff.authored_therapy_notes.exists() or
-            staff.attendance_records.exists() or
-            staff.leave_requests.exists()
+        return Response(
+            {
+                "error": "method_not_allowed",
+                "detail": "Hard deletion of staff members is disabled. Use deactivate instead.",
+            },
+            status=status.HTTP_405_METHOD_NOT_ALLOWED,
         )
-        if has_linked_records:
-            return Response(
-                {
-                    "error": "cannot_delete_staff_with_records",
-                    "detail": "Staff member has recorded clinical, booking, or roster history and cannot be physically deleted. Deactivate instead."
-                },
-                status=status.HTTP_409_CONFLICT
-            )
-        return super().destroy(request, *args, **kwargs)
 
     @action(detail=True, methods=['get', 'post'], url_path='deactivate')
     def deactivate(self, request, pk=None):
@@ -288,9 +298,11 @@ class StaffViewSet(viewsets.ModelViewSet):
 
         staff.is_active = False
         staff.save(update_fields=['is_active'])
+        sessions_cleared = 0
         if target_user:
             target_user.is_active = False
             target_user.save(update_fields=['is_active'])
+            sessions_cleared = self._invalidate_user_sessions(target_user)
 
         from .pin_service import invalidate_pins_for_staff
         invalidate_pins_for_staff(staff, actor=actor, reason='staff_deactivated')
@@ -300,6 +312,7 @@ class StaffViewSet(viewsets.ModelViewSet):
             'active_duties_count': active_duties_count,
             'active_bookings_count': active_bookings_count,
             'managed_patients_count': managed_pts_count,
+            'sessions_cleared': sessions_cleared,
         }, request=request)
 
         return Response({
@@ -579,8 +592,8 @@ class StaffViewSet(viewsets.ModelViewSet):
         staff_data = StaffDetailSerializer(staff, context={'request': request}).data
 
         # 1. Stage history
-        events = StaffStageEvent.objects.filter(staff=staff).order_by('-created_at')
-        from .lifecycle_serializers import StaffStageEventSerializer
+        events = StaffStageEvent.objects.filter(staff=staff).order_by('-decided_at')
+        from .serializers import StaffStageEventSerializer, StaffFeedbackSerializer
         events_data = StaffStageEventSerializer(events, many=True).data
 
         # 2. Assigned patients
@@ -661,7 +674,7 @@ class StaffViewSet(viewsets.ModelViewSet):
                 'details': a.details,
             })
 
-        # 7. Commitments counts
+        # 7. Commitments counts & Feedback entries
         today = timezone.now().date()
         active_duties_count = staff.roster_assignments.filter(date__gte=today, is_published=True, is_off=False).count()
         active_bookings_count = Booking.objects.filter(
@@ -669,6 +682,20 @@ class StaffViewSet(viewsets.ModelViewSet):
             scheduled_time__gte=timezone.now(),
             status__in=[BookingStatus.ASSIGNED, BookingStatus.IN_PROGRESS, BookingStatus.PENDING]
         ).count()
+
+        from .models import StaffFeedback, StaffRequirement, StaffRequirementType
+        # Ensure feedback requirement rows exist for this staff member (read-only lookup; create only on demand via onboarding/create)
+        fb_reqs = {
+            r.requirement_type.code: r.id
+            for r in StaffRequirement.objects.filter(
+                staff=staff,
+                requirement_type__code__in=['feedback_management', 'feedback_family']
+            ).select_related('requirement_type')
+        }
+        fb_qs = StaffFeedback.objects.filter(
+            requirement__staff=staff
+        ).select_related('entered_by', 'patient', 'requirement__requirement_type').order_by('-created_at')
+        feedbacks_data = StaffFeedbackSerializer(fb_qs, many=True).data
 
         return Response({
             'staff': staff_data,
@@ -681,6 +708,11 @@ class StaffViewSet(viewsets.ModelViewSet):
             'activity_logs': activity_data,
             'active_duties_count': active_duties_count,
             'active_bookings_count': active_bookings_count,
+            'feedbacks': feedbacks_data,
+            'feedback_requirements': {
+                'management_req_id': fb_reqs.get('feedback_management'),
+                'family_req_id': fb_reqs.get('feedback_family'),
+            },
         })
 
     @action(detail=False, methods=['get'])
@@ -718,13 +750,14 @@ class StaffViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=['post'], url_path='toggle-status')
     def toggle_status(self, request, pk=None):
+        """
+        Hardened toggle-status: delegates to the same permission, reason,
+        session-invalidation, PIN-revocation, and audit rules as deactivate/reactivate.
+        """
         staff = self.get_object()
-        staff.is_active = not staff.is_active
-        staff.save(update_fields=['is_active'])
-        if staff.user:
-            staff.user.is_active = staff.is_active
-            staff.user.save(update_fields=['is_active'])
-        return Response(StaffListSerializer(staff).data)
+        if staff.is_active:
+            return self.deactivate(request, pk=pk)
+        return self.reactivate(request, pk=pk)
 
     @action(detail=True, methods=['get'], url_path='onboarding')
     def onboarding(self, request, pk=None):
@@ -745,6 +778,146 @@ class StaffViewSet(viewsets.ModelViewSet):
     def stage_return(self, request, pk=None):
         from .lifecycle_views import StaffStageReturnView
         return StaffStageReturnView().post(request, pk=pk)
+
+    def _validate_legacy_placement_inputs(self, request):
+        actor = request.user
+        actor_role = get_user_role(actor)
+        if actor_role not in ('super_admin', 'admin') and not getattr(actor, 'is_superuser', False):
+            return None, None, Response(
+                {'detail': 'Only Admin and Super Admin can place legacy staff into an initial stage.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        stage = (request.data.get('stage') or '').strip().lower()
+        if stage not in ('trainee', 'probation', 'active'):
+            return None, None, Response(
+                {'code': 'invalid_stage', 'error': "stage must be one of: 'trainee', 'probation', 'active'."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        reason = (request.data.get('reason') or '').strip()
+        if len(reason) < 5:
+            return None, None, Response(
+                {'code': 'reason_required', 'error': 'reason is required (minimum 5 characters).'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return stage, reason, None
+
+    def _apply_legacy_stage_to_member(self, staff_obj, stage, reason, actor, request):
+        staff_obj.lifecycle_stage = stage
+        staff_obj.save(update_fields=['lifecycle_stage'])
+        StaffStageEvent.objects.create(
+            staff=staff_obj,
+            from_stage=None,
+            to_stage=stage,
+            decided_by=actor,
+            is_legacy_placement=True,
+            note=f"[LEGACY PLACEMENT] {reason}",
+        )
+        AuditLog.objects.create(
+            actor=actor,
+            actor_name=actor.get_full_name() or actor.username,
+            action='Legacy Staff Stage Placement',
+            target_user=staff_obj.user.username if staff_obj.user else staff_obj.full_name,
+            details=(
+                f'{{"staff_id": {staff_obj.id}, "to_stage": "{stage}", '
+                f'"is_legacy_placement": true, "reason": "{reason}"}}'
+            ),
+            ip_address=request.META.get('REMOTE_ADDR') if request else None,
+            timestamp=timezone.now(),
+        )
+
+    @action(detail=True, methods=['post'], url_path='set-initial-stage')
+    def set_initial_stage(self, request, pk=None):
+        """
+        POST /api/staff/members/{id}/set-initial-stage/
+        One-time classification of existing legacy staff whose lifecycle_stage is currently null.
+        Returns 409 if lifecycle_stage is already set. Never alters requirements or documents.
+        """
+        stage, reason, err_resp = self._validate_legacy_placement_inputs(request)
+        if err_resp is not None:
+            return err_resp
+
+        from django.db import transaction
+        with transaction.atomic():
+            staff_obj = StaffMember.objects.select_for_update().select_related('user').filter(pk=pk).first()
+            if not staff_obj:
+                return Response({'detail': 'Staff member not found.'}, status=status.HTTP_404_NOT_FOUND)
+            if staff_obj.lifecycle_stage is not None and staff_obj.lifecycle_stage != '':
+                return Response(
+                    {
+                        'code': 'already_staged',
+                        'detail': f'{staff_obj.full_name} already has stage "{staff_obj.lifecycle_stage}". Use the normal stage advance workflow instead.',
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+            self._apply_legacy_stage_to_member(staff_obj, stage, reason, request.user, request)
+
+        return Response({
+            'success': True,
+            'staff': StaffListSerializer(staff_obj, context={'request': request}).data,
+        }, status=status.HTTP_200_OK)
+
+    @action(detail=False, methods=['post'], url_path='set-initial-stage-bulk')
+    def set_initial_stage_bulk(self, request):
+        """
+        POST /api/staff/members/set-initial-stage-bulk/
+        Bulk one-time classification of legacy staff (lifecycle_stage is null).
+        Returns 409 without modifying anyone if any selected staff is already staged.
+        """
+        stage, reason, err_resp = self._validate_legacy_placement_inputs(request)
+        if err_resp is not None:
+            return err_resp
+
+        raw_ids = request.data.get('staff_ids')
+        if not isinstance(raw_ids, (list, tuple)) or len(raw_ids) == 0:
+            return Response({'code': 'staff_ids_required', 'error': 'staff_ids must be a non-empty list.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        dedup_ids = []
+        seen = set()
+        for rid in raw_ids:
+            try:
+                sid = int(rid)
+            except (TypeError, ValueError):
+                return Response({'code': 'invalid_staff_id', 'error': f'Invalid staff_id: {rid}'}, status=status.HTTP_400_BAD_REQUEST)
+            if sid not in seen:
+                seen.add(sid)
+                dedup_ids.append(sid)
+
+        from django.db import transaction
+        with transaction.atomic():
+            members = {
+                s.id: s
+                for s in StaffMember.objects.select_for_update().select_related('user').filter(pk__in=dedup_ids)
+            }
+            missing_ids = [sid for sid in dedup_ids if sid not in members]
+            if missing_ids:
+                return Response(
+                    {'code': 'staff_not_found', 'error': f'Staff IDs not found: {missing_ids}'},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+            already_staged = [
+                {'staff_id': sid, 'full_name': members[sid].full_name, 'lifecycle_stage': members[sid].lifecycle_stage}
+                for sid in dedup_ids
+                if members[sid].lifecycle_stage is not None and members[sid].lifecycle_stage != ''
+            ]
+            if already_staged:
+                return Response(
+                    {
+                        'code': 'already_staged',
+                        'detail': 'One or more selected staff members already have a lifecycle stage. Use the normal stage advance workflow instead.',
+                        'already_staged': already_staged,
+                    },
+                    status=status.HTTP_409_CONFLICT,
+                )
+
+            for sid in dedup_ids:
+                self._apply_legacy_stage_to_member(members[sid], stage, reason, request.user, request)
+
+        return Response({
+            'success': True,
+            'updated_count': len(dedup_ids),
+            'stage': stage,
+            'staff_ids': dedup_ids,
+        }, status=status.HTTP_200_OK)
 
 
 class LeaveRequestViewSet(viewsets.ModelViewSet):

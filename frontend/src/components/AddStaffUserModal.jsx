@@ -6,6 +6,7 @@ import {
 import useStore from '../store/useStore';
 import RealtimeCameraModal from './RealtimeCameraModal';
 import FullHdImageViewerModal from './FullHdImageViewerModal';
+import { validateLoginCode } from '../utils/staffDirectoryLifecycleHelpers';
 
 const ROLE_OPTIONS = [
   { value: 'nurse', label: 'Nurse', category: 'Clinical Staff', defaultPlatform: 'mobile' },
@@ -133,18 +134,10 @@ export default function AddStaffUserModal({ onClose, onSuccess }) {
     }
 
     const trimmedUsername = form.username.trim();
-    if (trimmedUsername && trimmedUsername.length < 3) {
-      setError('Username must be at least 3 characters long if specified.');
-      return;
-    }
-
-    if (form.password) {
-      if (form.password.length < 8) {
-        setError('Password must be at least 8 characters long.');
-        return;
-      }
-      if (form.password !== form.password_confirm) {
-        setError('Passwords do not match. Please verify both fields.');
+    if (trimmedUsername) {
+      const check = validateLoginCode(trimmedUsername);
+      if (!check.valid) {
+        setError(check.error);
         return;
       }
     }
@@ -154,10 +147,9 @@ export default function AddStaffUserModal({ onClose, onSuccess }) {
     const formData = new FormData();
     formData.append('first_name', trimmedFirstName);
     formData.append('last_name', trimmedLastName);
-    if (trimmedUsername) formData.append('username', trimmedUsername);
-    if (form.password) {
-      formData.append('password', form.password);
-      formData.append('password_confirm', form.password_confirm);
+    if (trimmedUsername) {
+      formData.append('username', trimmedUsername);
+      formData.append('login_code', trimmedUsername);
     }
     formData.append('role', form.role);
     formData.append('specialization', form.specialization.trim());
@@ -866,91 +858,24 @@ export default function AddStaffUserModal({ onClose, onSuccess }) {
                   <Lock size={15} /> Login & Account Activation Setup
                 </div>
 
-                <div className="form-group" style={{ marginBottom: 12 }}>
-                  <label className="form-label">Username (Optional)</label>
+                <div className="form-group" style={{ marginBottom: 8 }}>
+                  <label className="form-label">Login Code (becomes Username)</label>
                   <input
                     type="text"
                     className="form-input"
                     autoCapitalize="none"
                     autoCorrect="off"
                     value={form.username}
-                    onChange={(e) => setF('username', e.target.value)}
-                    placeholder="Auto-generated from first & last name if blank"
+                    onChange={(e) => setF('username', e.target.value.toLowerCase())}
+                    placeholder="e.g. ayesha.khan or rn_01 (leave blank to auto-generate)"
+                    style={{ fontFamily: 'var(--font-mono)' }}
                   />
                   <span style={{ fontSize: '0.72rem', color: 'var(--status-grey)' }}>
-                    Leave blank to auto-generate (e.g. firstname.lastname).
+                    4–20 characters: lowercase letters, digits, dot (.), underscore (_), or hyphen (-). Unique across all accounts.
                   </span>
                 </div>
-
-                <div className="grid-2">
-                  <div className="form-group">
-                    <label className="form-label">Initial Password (Optional)</label>
-                    <div style={{ position: 'relative' }}>
-                      <input
-                        type={showPassword ? 'text' : 'password'}
-                        className="form-input"
-                        style={{ paddingRight: 36 }}
-                        value={form.password}
-                        onChange={(e) => setF('password', e.target.value)}
-                        placeholder="Leave blank to use activation code"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowPassword(!showPassword)}
-                        style={{
-                          position: 'absolute',
-                          right: 8,
-                          top: '50%',
-                          transform: 'translateY(-50%)',
-                          background: 'none',
-                          border: 'none',
-                          cursor: 'pointer',
-                          color: 'var(--status-grey)',
-                          display: 'flex',
-                          alignItems: 'center',
-                        }}
-                        tabIndex={-1}
-                      >
-                        {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="form-group">
-                    <label className="form-label">Confirm Password (Optional)</label>
-                    <div style={{ position: 'relative' }}>
-                      <input
-                        type={showConfirmPassword ? 'text' : 'password'}
-                        className="form-input"
-                        style={{ paddingRight: 36 }}
-                        value={form.password_confirm}
-                        onChange={(e) => setF('password_confirm', e.target.value)}
-                        placeholder="Re-type password if setting"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                        style={{
-                          position: 'absolute',
-                          right: 8,
-                          top: '50%',
-                          transform: 'translateY(-50%)',
-                          background: 'none',
-                          border: 'none',
-                          cursor: 'pointer',
-                          color: 'var(--status-grey)',
-                          display: 'flex',
-                          alignItems: 'center',
-                        }}
-                        tabIndex={-1}
-                      >
-                        {showConfirmPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                      </button>
-                    </div>
-                  </div>
-                </div>
                 <div style={{ fontSize: '0.74rem', color: 'var(--teal-800)', marginTop: 8, background: 'var(--sage-50)', padding: '6px 10px', borderRadius: 4 }}>
-                  ℹ️ New staff are created in <strong>Trainee</strong> stage with an unusable password. A one-time activation code will be provided on the credentials slip.
+                  New staff are created in <strong>Trainee</strong> stage with no default password. A one-time activation code slip will be shown once so they set their own password at <code>/activate</code>.
                 </div>
               </div>
             </div>

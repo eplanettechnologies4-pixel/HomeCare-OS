@@ -7,7 +7,9 @@ import useStore from './store/useStore';
 import { ROLE_CONFIG } from './data/mockData';
 import Login         from './pages/Login';
 import FamilyPortal  from './pages/FamilyPortal';
+import ForcePasswordChangeScreen from './components/ForcePasswordChangeScreen';
 import { isClinicianRole, normalizeRole, getClinicianConfig } from './config/clinicianRoleConfig';
+import { isAdminMergedPatientFileRole, resolvePageNavigationTarget } from './utils/navigationRoleHelpers';
 import { useRealtimeEvents } from './hooks/useRealtimeEvents';
 
 // Code-split page components for faster initial load
@@ -65,7 +67,7 @@ const PAGE_META = {
   'bookings':       { title: 'Bookings',            subtitle: 'Manage all patient visit bookings' },
   'live-tracking':  { title: 'Live Tracking',       subtitle: 'Real-time field staff GPS tracking' },
   'staff':          { title: 'Staff',               subtitle: 'Staff directory, roster and attendance' },
-  'staff-duties':   { title: 'Staff Duties',        subtitle: 'Search patient, auto-load details & assign weekly/monthly roster or shift' },
+  'staff-duties':   { title: 'Staff Duties',        subtitle: 'Unified Staff Sheet & Duty Assignment' },
   'patients':       { title: 'Patients (EMR)',      subtitle: 'Electronic medical records' },
   'patient-360':    { title: 'Patient 360° Profile',subtitle: 'Comprehensive medical record & history' },
   'therapy':        { title: 'Therapy Services',    subtitle: 'Physio, Speech, Psychology, Dietetics' },
@@ -178,6 +180,12 @@ export default function App() {
       if (!['overview', 'my-onboarding'].includes(activePage)) {
         useStore.getState().setActivePage('overview');
       }
+      return;
+    }
+    if (isAdminMergedPatientFileRole(currentRole) && activePage === 'patient-file') {
+      const store = useStore.getState();
+      const target = resolvePageNavigationTarget({ page: 'patient-file' }, currentRole, store.selectedPatient);
+      store.navigateWithTarget(target);
     }
   }, [currentRole, activePage, currentUser?.lifecycle_stage]);
 
@@ -226,6 +234,11 @@ export default function App() {
     );
   }
 
+  // Force password change on first login when must_change_password is true
+  if (currentUser?.must_change_password) {
+    return <ForcePasswordChangeScreen />;
+  }
+
   // Patient / Family Role → Family Portal Screen
   if (currentRole === 'patient_family' || activePage === 'family-portal') {
     return <FamilyPortal />;
@@ -246,7 +259,7 @@ export default function App() {
     : (
         isSuperAdmin ||
         allowedNav.includes(activePage) ||
-        (activePage === 'patient-file' && !isSupportOrFamilyRole) ||
+        (activePage === 'patient-file' && (!isSupportOrFamilyRole && !isAdminMergedPatientFileRole(currentRole))) ||
         (activePage === 'patient-chart' && clinician) ||
         (activePage === 'nurse-patient-detail' && isNurse) ||
         (activePage === 'patient-360' && allowedNav.includes('patients')) ||
@@ -291,6 +304,9 @@ export default function App() {
     } else {
       PageComponent = Overview;
     }
+  } else if (activePage === 'patient-file' && isAdminMergedPatientFileRole(currentRole)) {
+    PageComponent = Patients;
+    meta = { title: 'Patients (EMR)', subtitle: 'Long Term (patient files) & Short Term Services' };
   } else if (activePage === 'patient-file' || activePage === 'patient-chart' || activePage === 'nurse-patient-detail') {
     PageComponent = PatientFile;
     meta = { title: 'Patient File', subtitle: 'Electronic Medical Record & Clinical File' };

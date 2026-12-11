@@ -171,6 +171,7 @@ class StaffOnboardingSummaryView(APIView):
                 'role_display': staff.get_role_display(),
                 'email': staff.email,
                 'phone': staff.phone,
+                'blood_group': staff.blood_group,
                 'photo': staff.photo.url if staff.photo else None,
                 'lifecycle_stage': staff.lifecycle_stage,
                 'lifecycle_stage_display': staff.get_lifecycle_stage_display(),
@@ -191,7 +192,7 @@ class StaffOnboardingSummaryView(APIView):
                     'total': p_total,
                     'completed': p_done,
                     'percentage': int((p_done / p_total) * 100) if p_total > 0 else 0,
-                    'docs_label': f"Assessments & Feedback {p_done}/{p_total}",
+                    'docs_label': f"Assessments {p_done}/{p_total}",
                 },
             },
             'can_advance_to_probation': can_advance_to_probation,
@@ -300,13 +301,35 @@ class StaffStageAdvanceView(APIView):
                 if cur_docs < r.requirement_type.required_count:
                     missing.append(f"{r.requirement_type.label} ({cur_docs}/{r.requirement_type.required_count} uploaded)")
 
+        override_reason = (request.data.get('override_reason') or '').strip()
+        is_override_requested = bool(override_reason) or ('override_reason' in request.data) or bool(request.data.get('override'))
+        is_super_admin = (actor_role == 'super_admin') or getattr(request.user, 'is_superuser', False)
+        is_override = False
+
         if missing:
-            return Response({
-                'error': f"Cannot advance to {target_stage.title()}. The following requirements are incomplete:",
-                'missing_requirements': missing,
-            }, status=status.HTTP_400_BAD_REQUEST)
+            if not is_override_requested:
+                return Response({
+                    'error': f"Cannot advance to {target_stage.title()}. The following requirements are incomplete:",
+                    'missing_requirements': missing,
+                }, status=status.HTTP_400_BAD_REQUEST)
+            if not is_super_admin:
+                return Response({
+                    'code': 'override_forbidden',
+                    'error': 'Only Super Administrators can override unmet lifecycle requirements.',
+                    'missing_requirements': missing,
+                }, status=status.HTTP_403_FORBIDDEN)
+            if len(override_reason) < 10:
+                return Response({
+                    'code': 'override_reason_required',
+                    'error': 'Override reason must be at least 10 characters.',
+                    'missing_requirements': missing,
+                }, status=status.HTTP_400_BAD_REQUEST)
+            is_override = True
 
         note = request.data.get('note', '').strip()
+        if is_override:
+            unmet_str = ', '.join(missing)
+            note = f"[OVERRIDE] {override_reason} | Unmet: {unmet_str}"
 
         # Execute stage transition
         now = timezone.now()
@@ -327,6 +350,7 @@ class StaffStageAdvanceView(APIView):
             from_stage=current_stage,
             to_stage=target_stage,
             decided_by=request.user,
+            is_override=is_override,
             note=note,
         )
 
@@ -334,15 +358,25 @@ class StaffStageAdvanceView(APIView):
             AuditLog.objects.create(
                 actor=request.user,
                 actor_name=request.user.username,
-                action=f'Advanced Staff to {target_stage.title()}',
+                action=(
+                    f'Override Advanced Staff to {target_stage.title()}'
+                    if is_override else f'Advanced Staff to {target_stage.title()}'
+                ),
                 target_user=staff.user.username if staff.user else '',
-                details=f"Advanced staff {staff.full_name} from {current_stage} to {target_stage}. Note: {note}",
+                details=(
+                    f"SUPER_ADMIN OVERRIDE: Advanced {staff.full_name} from {current_stage} to {target_stage}. "
+                    f"Reason: {override_reason}. Unmet items: {', '.join(missing)}."
+                    if is_override
+                    else f"Advanced staff {staff.full_name} from {current_stage} to {target_stage}. Note: {note}"
+                ),
             )
         except Exception:
             pass
 
         return Response({
             'success': True,
+            'is_override': is_override,
+            'unmet_overridden': missing if is_override else [],
             'message': f'Staff member successfully advanced to {target_stage.title()}.',
             'lifecycle_stage': staff.lifecycle_stage,
             'lifecycle_stage_display': staff.get_lifecycle_stage_display(),
@@ -449,9 +483,21 @@ class StaffRequirementUploadView(APIView):
         original_filename = file_obj.name
         stored_filename = f"{uuid.uuid4().hex}_{original_filename}"
 
-        # Mark previous documents for this requirement as not current if required_count == 1
-        if requirement.requirement_type.required_count == 1:
+        # Enforce max_count (e.g. Guardian ID: min 1, max 2). Replace single-file docs when eff_max == 1.
+        rt = requirement.requirement_type
+        eff_max = rt.max_count or rt.required_count
+        if eff_max == 1:
             requirement.documents.update(is_current=False)
+        else:
+            current_count = requirement.documents.filter(is_current=True).count()
+            if current_count >= eff_max:
+                return Response(
+                    {
+                        'code': 'max_documents_reached',
+                        'error': f'Maximum {eff_max} files allowed for {rt.label}.',
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         doc = StaffDocument.objects.create(
             requirement=requirement,

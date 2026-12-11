@@ -10,8 +10,8 @@ export default function Login() {
   const setCurrentRole = useStore((s) => s.setCurrentRole);
   const setActivePage = useStore((s) => s.setActivePage);
 
-  const [emailOrPhone, setEmailOrPhone] = useState('danish8090');
-  const [password, setPassword] = useState('danish8090');
+  const [emailOrPhone, setEmailOrPhone] = useState('');
+  const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -445,7 +445,7 @@ export default function Login() {
             </div>
 
             <div className="login-options-row">
-              <label className="login-remember-label" style={{ color: 'rgba(255,255,255,0.9)' }}>
+              <label className="login-remember-label" style={{ color: '#475569' }}>
                 <input
                   type="checkbox"
                   checked={rememberMe}
@@ -485,7 +485,7 @@ export default function Login() {
               <span style={{ fontSize: '11px', fontWeight: 700, color: '#6B7280', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                 Quick Demo Logins (1-Click Fill)
               </span>
-              <span style={{ fontSize: '10px', color: '#9CA3AF' }}>Password: danish8090</span>
+              <span style={{ fontSize: '10px', color: '#9CA3AF' }}>Password: TestPassword123!</span>
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {[
@@ -508,7 +508,7 @@ export default function Login() {
                   type="button"
                   onClick={() => {
                     setEmailOrPhone(acc.username);
-                    setPassword('danish8090');
+                    setPassword('TestPassword123!');
                     setErrorMsg('');
                   }}
                   title={`Click to fill ${acc.label} (${acc.username})`}

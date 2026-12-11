@@ -57,6 +57,11 @@ export default function StaffOnboardingDrawer({ staff, isOpen, onClose, onUpdate
 
   const [advanceNote, setAdvanceNote] = useState('');
   const [advanceModal, setAdvanceModal] = useState(false);
+  const [overrideModal, setOverrideModal] = useState(false);
+  const [overrideReason, setOverrideReason] = useState('');
+  const [overrideError, setOverrideError] = useState('');
+  const [docViewError, setDocViewError] = useState('');
+  const [viewingDocId, setViewingDocId] = useState(null);
 
   const [newCodeData, setNewCodeData] = useState(null);
 
@@ -240,6 +245,59 @@ export default function StaffOnboardingDrawer({ staff, isOpen, onClose, onUpdate
       }
     } catch (err) {
       alert(err.message);
+    }
+  };
+
+  // Authenticated document viewer (fetches with JWT and opens as Blob)
+  const handleViewDocument = async (doc) => {
+    if (!doc?.download_url) return;
+    setDocViewError('');
+    setViewingDocId(doc.id);
+    try {
+      const apiPath = doc.download_url.replace(/^\/api/, '');
+      const res = await apiFetch(apiPath, { method: 'GET' });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        setDocViewError(errJson.error || errJson.detail || `Could not open document (${res.status}).`);
+        return;
+      }
+      const blob = await res.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      setDocViewError(err?.message || 'Network error opening document.');
+    } finally {
+      setViewingDocId(null);
+    }
+  };
+
+  // Super Admin audited override advance
+  const handleOverrideSubmit = async (e) => {
+    e.preventDefault();
+    setOverrideError('');
+    const reason = overrideReason.trim();
+    if (reason.length < 10) {
+      setOverrideError('Override reason must be at least 10 characters.');
+      return;
+    }
+    try {
+      const res = await apiFetch(`/staff/members/${staff.id}/stage/advance/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ override: true, override_reason: reason }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setOverrideModal(false);
+        setOverrideReason('');
+        await fetchOnboarding();
+        if (onUpdated) onUpdated();
+      } else {
+        setOverrideError(json.error || json.detail || 'Override failed.');
+      }
+    } catch (err) {
+      setOverrideError(err?.message || 'Network error during override.');
     }
   };
 
@@ -519,6 +577,18 @@ export default function StaffOnboardingDrawer({ staff, isOpen, onClose, onUpdate
                   </button>
                 )}
 
+                {isSuperAdmin && ((currentStage === 'trainee' && !data?.can_advance_to_probation) || (currentStage === 'probation' && !data?.can_advance_to_active)) && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => { setOverrideError(''); setOverrideReason(''); setOverrideModal(true); }}
+                    style={{ color: '#92400E', borderColor: '#FCD34D', background: '#FFFBEB', display: 'flex', alignItems: 'center', gap: 5 }}
+                    title="Super Admin audited override"
+                  >
+                    <ShieldAlert size={13} /> Override
+                  </button>
+                )}
+
                 {(currentStage === 'probation' || currentStage === 'active') && (
                   <button
                     className="btn btn-ghost btn-sm"
@@ -697,15 +767,15 @@ export default function StaffOnboardingDrawer({ staff, isOpen, onClose, onUpdate
                             </div>
 
                             {doc.download_url && (
-                              <a
-                                href={doc.download_url}
-                                target="_blank"
-                                rel="noreferrer"
+                              <button
+                                type="button"
+                                disabled={viewingDocId === doc.id}
+                                onClick={() => handleViewDocument(doc)}
                                 className="btn btn-ghost btn-sm"
                                 style={{ padding: '2px 8px', fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: 4 }}
                               >
-                                <Eye size={12} /> View
-                              </a>
+                                <Eye size={12} /> {viewingDocId === doc.id ? 'Opening…' : 'View'}
+                              </button>
                             )}
                           </div>
                         ))}
@@ -1242,6 +1312,70 @@ export default function StaffOnboardingDrawer({ staff, isOpen, onClose, onUpdate
                 Confirm Advancement
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Document View Error Toast */}
+      {docViewError && (
+        <div
+          style={{
+            position: 'fixed', bottom: 20, right: 20, zIndex: 1200,
+            background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B',
+            padding: '10px 14px', borderRadius: 8, fontSize: '0.82rem', fontWeight: 600,
+            display: 'flex', alignItems: 'center', gap: 10, boxShadow: '0 8px 20px rgba(0,0,0,0.15)',
+          }}
+        >
+          <span>{docViewError}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDocViewError('')}>
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Super Admin Override Modal */}
+      {overrideModal && (
+        <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && setOverrideModal(false)}>
+          <div className="modal" style={{ width: 460, maxWidth: '92vw' }}>
+            <div className="modal-header">
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: '#92400E' }}>
+                Super Admin Stage Override
+              </h3>
+              <button type="button" className="btn btn-ghost btn-icon" onClick={() => setOverrideModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleOverrideSubmit}>
+              <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <p style={{ fontSize: '0.82rem', color: '#475569', margin: 0 }}>
+                  This will advance the staff member even though some requirements are unmet. The override reason and unmet items are permanently recorded in the audit log.
+                </p>
+                {overrideError && (
+                  <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', padding: '8px 10px', borderRadius: 6, fontSize: '0.8rem' }}>
+                    {overrideError}
+                  </div>
+                )}
+                <div className="form-group" style={{ marginBottom: 0 }}>
+                  <label className="form-label">Override Reason (min 10 characters) *</label>
+                  <textarea
+                    rows={3}
+                    className="form-input"
+                    placeholder="Explain why this stage transition is being overridden..."
+                    value={overrideReason}
+                    onChange={(e) => setOverrideReason(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button type="button" className="btn btn-ghost" onClick={() => setOverrideModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={overrideReason.trim().length < 10}>
+                  Confirm Audited Override
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

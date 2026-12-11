@@ -55,6 +55,7 @@ export default function EditStaffModal({ staff, onClose, onUpdated }) {
     specialization: staff.specialization || '',
     phone: staff.phone || '',
     email: staff.email || '',
+    blood_group: staff.blood_group || '',
     status: staff.status || 'available',
     employment_status: staff.employment_status || '',
     probation_end_date: staff.probation_end_date || '',
@@ -161,6 +162,7 @@ export default function EditStaffModal({ staff, onClose, onUpdated }) {
     formData.append('specialization', form.specialization);
     formData.append('phone', form.phone);
     formData.append('email', form.email);
+    formData.append('blood_group', form.blood_group || '');
     formData.append('status', form.status);
 
     if (canEditEmploymentStatus) {
@@ -610,6 +612,20 @@ export default function EditStaffModal({ staff, onClose, onUpdated }) {
                       : 'Only Administrators and Branch Managers may update staff employment status.'}
                   </div>
                 )}
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" style={{ fontWeight: 600 }}>Blood Group</label>
+                <select
+                  className="form-select"
+                  value={form.blood_group}
+                  onChange={(e) => setForm({ ...form, blood_group: e.target.value })}
+                >
+                  <option value="">Not recorded</option>
+                  {['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'].map((bg) => (
+                    <option key={bg} value={bg}>{bg}</option>
+                  ))}
+                </select>
               </div>
 
               <div className="grid-2" style={{ gap: 12 }}>

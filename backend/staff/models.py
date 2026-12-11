@@ -87,6 +87,24 @@ class StaffMember(models.Model):
         PROBATION = 'probation', 'Probation'
         ACTIVE = 'active', 'Active'
 
+    class BloodGroup(models.TextChoices):
+        A_POS = 'A+', 'A+'
+        A_NEG = 'A-', 'A-'
+        B_POS = 'B+', 'B+'
+        B_NEG = 'B-', 'B-'
+        AB_POS = 'AB+', 'AB+'
+        AB_NEG = 'AB-', 'AB-'
+        O_POS = 'O+', 'O+'
+        O_NEG = 'O-', 'O-'
+
+    blood_group = models.CharField(
+        max_length=5,
+        choices=BloodGroup.choices,
+        null=True,
+        blank=True,
+        verbose_name='Blood Group',
+    )
+
     # Lifecycle stage & progression tracking (null = Not reviewed / existing staff)
     lifecycle_stage = models.CharField(
         max_length=20,
@@ -345,12 +363,14 @@ class StaffRequirementType(models.Model):
     class Gate(models.TextChoices):
         TRAINEE_TO_PROBATION = 'trainee_to_probation', 'Trainee to Probation'
         PROBATION_TO_ACTIVE = 'probation_to_active', 'Probation to Active'
+        ACTIVE_ONGOING = 'active_ongoing', 'Active / Senior (Ongoing)'
 
     code = models.CharField(max_length=50, unique=True, db_index=True)
     label = models.CharField(max_length=150, help_text='PROVISIONAL - needs HR sign-off')
     kind = models.CharField(max_length=20, choices=Kind.choices)
     gate = models.CharField(max_length=30, choices=Gate.choices)
     required_count = models.PositiveIntegerField(default=1, help_text='PROVISIONAL - needs HR sign-off')
+    max_count = models.PositiveIntegerField(null=True, blank=True, help_text='Maximum allowed uploads (null = unlimited/same as required)')
     sort_order = models.PositiveIntegerField(default=0)
     is_active = models.BooleanField(default=True)
     requires_expiry = models.BooleanField(default=False)
@@ -471,6 +491,8 @@ class StaffStageEvent(models.Model):
     to_stage = models.CharField(max_length=20)
     decided_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True)
     decided_at = models.DateTimeField(auto_now_add=True)
+    is_override = models.BooleanField(default=False)
+    is_legacy_placement = models.BooleanField(default=False)
     note = models.TextField(blank=True)
 
     class Meta:

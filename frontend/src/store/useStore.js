@@ -4,6 +4,7 @@ import {
 } from '../data/mockData';
 import { SERVICE_CATALOG_ITEMS } from '../data/serviceCatalog';
 import { apiFetch, setTokenGetter, setStoreRef } from '../services/api';
+import { resolvePageNavigationTarget } from '../utils/navigationRoleHelpers';
 
 const rawBase = import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://localhost:8000/api' : '/api');
 const API_BASE = rawBase.endsWith('/api') ? rawBase : `${rawBase.replace(/\/+$/, '')}/api`;
@@ -171,29 +172,44 @@ const useStore = create((set, get) => ({
     ? ((['public-site', 'public-website', 'verify-staff', 'verify-cert'].includes(localStorage.getItem('activePage')) ? 'overview' : localStorage.getItem('activePage')) || 'overview')
     : 'overview',
   setActivePage: (page) => {
-    try { localStorage.setItem('activePage', page); } catch (e) { }
-    set({ activePage: page });
+    const state = get();
+    const resolved = resolvePageNavigationTarget({ page }, state.currentRole, state.selectedPatient);
+    const nextPage = resolved.page || page;
+    try { localStorage.setItem('activePage', nextPage); } catch (e) { }
+    set({
+      activePage: nextPage,
+      ...(resolved.patientsTab !== undefined ? { patientsTab: resolved.patientsTab } : {}),
+      ...(resolved.longTermFilePatientId !== undefined ? { longTermFilePatientId: resolved.longTermFilePatientId } : {}),
+    });
   },
   patientsTab: 'LONG_TERM',
   setPatientsTab: (patientsTab) => set({ patientsTab }),
+  longTermFilePatientId: null,
+  setLongTermFilePatientId: (longTermFilePatientId) => set({ longTermFilePatientId }),
   shortTermPeriod: 'all',
   setShortTermPeriod: (shortTermPeriod) => set({ shortTermPeriod }),
   dutyTargetPatientId: null,
   setDutyTargetPatientId: (dutyTargetPatientId) => set({ dutyTargetPatientId }),
+  staffDutiesTab: 'assign',
+  setStaffDutiesTab: (staffDutiesTab) => set({ staffDutiesTab }),
   equipmentStatusFilter: '',
   setEquipmentStatusFilter: (equipmentStatusFilter) => set({ equipmentStatusFilter }),
   labStatusFilter: '',
   setLabStatusFilter: (labStatusFilter) => set({ labStatusFilter }),
   navigateWithTarget: (target = {}) => {
-    const page = target.page || 'overview';
+    const state = get();
+    const resolved = resolvePageNavigationTarget(target, state.currentRole, state.selectedPatient);
+    const page = resolved.page || 'overview';
     try { localStorage.setItem('activePage', page); } catch (e) { }
     set((s) => ({
       activePage: page,
-      patientsTab: target.patientsTab !== undefined ? target.patientsTab : s.patientsTab,
-      shortTermPeriod: target.shortTermPeriod !== undefined ? target.shortTermPeriod : s.shortTermPeriod,
-      dutyTargetPatientId: target.dutyPatientId !== undefined ? target.dutyPatientId : s.dutyTargetPatientId,
-      equipmentStatusFilter: target.equipmentStatusFilter !== undefined ? target.equipmentStatusFilter : s.equipmentStatusFilter,
-      labStatusFilter: target.labStatusFilter !== undefined ? target.labStatusFilter : s.labStatusFilter,
+      patientsTab: resolved.patientsTab !== undefined ? resolved.patientsTab : s.patientsTab,
+      longTermFilePatientId: resolved.longTermFilePatientId !== undefined ? resolved.longTermFilePatientId : s.longTermFilePatientId,
+      shortTermPeriod: resolved.shortTermPeriod !== undefined ? resolved.shortTermPeriod : s.shortTermPeriod,
+      dutyTargetPatientId: resolved.dutyPatientId !== undefined ? resolved.dutyPatientId : s.dutyTargetPatientId,
+      staffDutiesTab: resolved.staffDutiesTab !== undefined ? resolved.staffDutiesTab : s.staffDutiesTab,
+      equipmentStatusFilter: resolved.equipmentStatusFilter !== undefined ? resolved.equipmentStatusFilter : s.equipmentStatusFilter,
+      labStatusFilter: resolved.labStatusFilter !== undefined ? resolved.labStatusFilter : s.labStatusFilter,
     }));
   },
 
@@ -570,19 +586,33 @@ const useStore = create((set, get) => ({
       return { success: false, error: err.message || 'Network error creating staff member' };
     }
   },
-  toggleStaffStatus: async (staffId) => {
+  toggleStaffStatus: async (staffId, reason = '') => {
     try {
+      const payload = reason ? { reason } : {};
       const res = await apiFetch(`/staff/members/${staffId}/toggle-status/`, {
         method: 'POST',
+        body: JSON.stringify(payload),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
         await get().fetchStaff();
-        return { success: true };
+        return { success: true, data };
       }
-      return { success: false, error: 'Failed to update staff status' };
+      return { success: false, error: data.detail || data.error || 'Failed to update staff status' };
     } catch (err) {
       return { success: false, error: err.message };
     }
+  },
+  clearMustChangePassword: () => {
+    set((s) => {
+      const nextUser = s.currentUser ? { ...s.currentUser, must_change_password: false } : s.currentUser;
+      try {
+        if (nextUser) localStorage.setItem('currentUser', JSON.stringify(nextUser));
+      } catch {
+        // ignore storage errors
+      }
+      return { currentUser: nextUser };
+    });
   },
   setStaffPassword: async (staffId, password, passwordConfirm) => {
     try {
@@ -722,11 +752,13 @@ const useStore = create((set, get) => ({
    * Called from AddPatientModal after a patient record is created.
    * Returns { success, data, error }.
    */
-  createPatientPortalUser: async (patientId, username, password) => {
+  createPatientPortalUser: async (patientId, username) => {
     try {
+      const payload = {};
+      if (username) payload.username = username;
       const res = await apiFetch(`/patients/${patientId}/create_portal_user/`, {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));  
       if (res.ok) {

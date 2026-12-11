@@ -567,10 +567,10 @@ export const DAILY_REPORTS = [
 ];
 
 export const ROLE_CONFIG = {
-  super_admin:     { label: 'Super Admin',     nav: ['overview', 'bookings', 'live-tracking', 'staff', 'staff-duties', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'pharmacy-reports', 'equipment', 'lab-orders', 'forms', 'admin-hr', 'accounts', 'billing', 'crm', 'lms', 'reports', 'analytics', 'users'] },
-  admin:           { label: 'Admin',           nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'pharmacy-reports', 'equipment', 'lab-orders', 'forms', 'admin-hr', 'crm', 'lms', 'reports', 'analytics'] },
-  branch_manager:  { label: 'Branch Manager',  nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-file', 'patient-360', 'pharmacy', 'equipment', 'lab-orders', 'lms', 'reports', 'analytics'] },
-  care_manager:    { label: 'Care Manager',    nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-file', 'patient-360', 'therapy', 'pharmacy', 'equipment', 'lab-orders'] },
+  super_admin:     { label: 'Super Admin',     nav: ['overview', 'bookings', 'live-tracking', 'staff', 'staff-duties', 'patients', 'patient-360', 'therapy', 'pharmacy', 'pharmacy-reports', 'equipment', 'lab-orders', 'forms', 'admin-hr', 'accounts', 'billing', 'crm', 'lms', 'reports', 'analytics', 'users'] },
+  admin:           { label: 'Admin',           nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-360', 'therapy', 'pharmacy', 'pharmacy-reports', 'equipment', 'lab-orders', 'forms', 'admin-hr', 'crm', 'lms', 'reports', 'analytics'] },
+  branch_manager:  { label: 'Branch Manager',  nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-360', 'pharmacy', 'equipment', 'lab-orders', 'lms', 'reports', 'analytics'] },
+  care_manager:    { label: 'Care Manager',    nav: ['overview', 'bookings', 'live-tracking', 'staff-duties', 'patients', 'patient-360', 'therapy', 'pharmacy', 'equipment', 'lab-orders'] },
   doctor:          { label: 'Doctor',          nav: ['overview', 'patient-file', 'patient-chart', 'pharmacy', 'equipment', 'lab-orders', 'my-docs', 'my-timesheet', 'leave-application', 'company-policies', 'call-help'] },
   physiotherapist: { label: 'Physiotherapist', nav: ['overview', 'patient-file', 'patient-chart', 'pharmacy', 'equipment', 'my-docs', 'my-timesheet', 'leave-application', 'company-policies', 'call-help'] },
   speech_therapist:{ label: 'Speech Therapist',nav: ['overview', 'patient-file', 'patient-chart', 'pharmacy', 'equipment', 'my-docs', 'my-timesheet', 'leave-application', 'company-policies', 'call-help'] },

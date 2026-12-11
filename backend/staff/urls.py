@@ -9,6 +9,7 @@ from .roster_views import (
     RosterPublishWeekView, RosterHistoryView,
     ShiftChangeRequestView, ShiftChangeRequestApprovalView,
     ScheduleDutyView, PatientDutySummaryView, PatientDutyAssignView,
+    DutyConfigView, PatientDutyBulkAssignView, StaffAvailabilityView,
 )
 from .lifecycle_views import (
     StaffOnboardingSummaryView, StaffRegenerateCodeView,
@@ -59,6 +60,9 @@ urlpatterns = [
     path('roster/schedule-duty/', ScheduleDutyView.as_view(), name='staff-roster-schedule-duty'),
     path('roster/patient-summary/<int:pk>/', PatientDutySummaryView.as_view(), name='staff-roster-patient-summary'),
     path('roster/assign-patient-duty/', PatientDutyAssignView.as_view(), name='staff-roster-assign-patient-duty'),
+    path('roster/duty-config/', DutyConfigView.as_view(), name='staff-roster-duty-config'),
+    path('roster/assign-patient-duties-bulk/', PatientDutyBulkAssignView.as_view(), name='staff-roster-assign-patient-duties-bulk'),
+    path('roster/availability/', StaffAvailabilityView.as_view(), name='staff-roster-availability'),
     path('roster/shift-change-request/', ShiftChangeRequestView.as_view(), name='staff-shift-change-request'),
     path('roster/shift-change-request/<int:pk>/<str:action>/', ShiftChangeRequestApprovalView.as_view(), name='staff-shift-change-approval'),
 

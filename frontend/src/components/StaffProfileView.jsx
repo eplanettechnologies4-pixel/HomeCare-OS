@@ -16,12 +16,20 @@ import { getStageBadge } from '../utils/staffLifecycleHelpers';
 import { getLiveStatusBadge, canAssignPatient, canScheduleDuty } from '../utils/staffDirectoryHelpers';
 import { getPinStatusMeta } from '../utils/pinHelpers';
 
-export default function StaffProfileView({ staffId, onBack, currentRole }) {
+export default function StaffProfileView({ staffId, onBack, currentRole, initialTab = 'overview' }) {
   const [profileData, setProfileData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorStatus, setErrorStatus] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
-  const [activeTab, setActiveTab] = useState('overview');
+  const normalizedInitialTab = initialTab === 'documents' ? 'onboarding' : (initialTab || 'overview');
+  const [activeTab, setActiveTab] = useState(normalizedInitialTab);
+
+  // Feedback form state
+  const [fbSource, setFbSource] = useState('management');
+  const [fbRating, setFbRating] = useState(5);
+  const [fbComment, setFbComment] = useState('');
+  const [fbSubmitting, setFbSubmitting] = useState(false);
+  const [fbError, setFbError] = useState('');
 
   // Modals state
   const [showAssignModal, setShowAssignModal] = useState(false);
@@ -36,7 +44,47 @@ export default function StaffProfileView({ staffId, onBack, currentRole }) {
   const [pinBusyId, setPinBusyId] = useState(null);
 
   const isAdminOrSuper = ['super_admin', 'admin'].includes(currentRole);
+  const canAddFeedback = ['super_admin', 'admin', 'care_manager'].includes(currentRole);
   const fetchStaff = useStore((s) => s.fetchStaff);
+
+  const handleAddProfileFeedback = async (e) => {
+    e.preventDefault();
+    setFbError('');
+    const reqIds = profileData?.feedback_requirements || {};
+    const targetReqId = fbSource === 'management' ? reqIds.management_req_id : reqIds.family_req_id;
+    if (!targetReqId) {
+      setFbError('Feedback checklist item is not initialized for this staff member.');
+      return;
+    }
+    if (!fbComment.trim()) {
+      setFbError('Feedback comment is required.');
+      return;
+    }
+    setFbSubmitting(true);
+    try {
+      const res = await apiFetch(`/staff/requirements/${targetReqId}/add-feedback/`, {
+        method: 'POST',
+        body: JSON.stringify({
+          source: fbSource,
+          rating: Number(fbRating) || 5,
+          comment: fbComment.trim(),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFbError(json.error || json.detail || 'Could not record feedback.');
+      } else {
+        setFbComment('');
+        setFbRating(5);
+        setActionNotice('Feedback recorded successfully.');
+        await loadProfile();
+      }
+    } catch (err) {
+      setFbError(err?.message || 'Network error recording feedback.');
+    } finally {
+      setFbSubmitting(false);
+    }
+  };
 
   const loadProfile = async () => {
     setLoading(true);
@@ -364,6 +412,7 @@ export default function StaffProfileView({ staffId, onBack, currentRole }) {
           { id: 'patients',     label: `Patients & Assignments (${(profileData.assigned_patients || []).length})`, icon: Users },
           { id: 'duties',       label: `Duty & Roster (${(profileData.duties || []).length})`, icon: Calendar },
           { id: 'onboarding',   label: 'Onboarding & Documents',  icon: FileText },
+          { id: 'feedback',     label: `Feedback (${(profileData.feedbacks || []).length})`, icon: Award },
           { id: 'attendance',   label: `Attendance & Leave (${(profileData.attendance || []).length})`, icon: Clock },
           { id: 'activity',     label: `Activity Log (${(profileData.activity_logs || []).length})`, icon: Activity },
         ].map((t) => {
@@ -428,19 +477,22 @@ export default function StaffProfileView({ staffId, onBack, currentRole }) {
                 {(profileData.stage_events || []).map((ev) => (
                   <div key={ev.id} style={{ padding: '8px 12px', background: 'var(--sage-50)', borderRadius: 6, fontSize: '0.82rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span style={{ fontWeight: 700, color: 'var(--teal-900)' }}>
+                      <span style={{ fontWeight: 700, color: 'var(--teal-900)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                         {ev.from_stage || 'Start'} → {ev.to_stage}
+                        {ev.is_override && (
+                          <span className="badge badge-amber" style={{ fontSize: '0.66rem' }}>OVERRIDE</span>
+                        )}
                       </span>
                       <span style={{ fontSize: '0.72rem', color: 'var(--status-grey)' }}>
-                        {ev.created_at ? new Date(ev.created_at).toLocaleDateString() : '—'}
+                        {(ev.decided_at || ev.created_at) ? new Date(ev.decided_at || ev.created_at).toLocaleDateString() : '—'}
                       </span>
                     </div>
                     <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: 2 }}>
-                      By: <strong>{ev.actor_name || 'System'}</strong> · Event: {ev.event_type}
+                      By: <strong>{ev.decided_by_name || ev.actor_name || 'System'}</strong>
                     </div>
-                    {ev.reason && (
+                    {(ev.note || ev.reason) && (
                       <div style={{ fontSize: '0.74rem', color: '#64748b', fontStyle: 'italic', marginTop: 2 }}>
-                        "{ev.reason}"
+                        &ldquo;{ev.note || ev.reason}&rdquo;
                       </div>
                     )}
                   </div>
@@ -680,10 +732,16 @@ export default function StaffProfileView({ staffId, onBack, currentRole }) {
             <div>
               <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
                 <div style={{ padding: '8px 16px', background: 'var(--sage-50)', borderRadius: 8, fontSize: '0.84rem' }}>
-                  <strong>Stage:</strong> {profileData.onboarding.current_stage || staff.lifecycle_stage}
+                  <strong>Stage:</strong> {profileData.onboarding.staff?.lifecycle_stage_display || staff.lifecycle_stage || 'Not reviewed'}
                 </div>
                 <div style={{ padding: '8px 16px', background: 'var(--sage-50)', borderRadius: 8, fontSize: '0.84rem' }}>
-                  <strong>Progress:</strong> {profileData.onboarding.completed_count || 0} / {profileData.onboarding.total_required || 0} completed
+                  <strong>Trainee Docs:</strong> {profileData.onboarding.progress?.trainee_to_probation?.completed || 0} of {profileData.onboarding.progress?.trainee_to_probation?.total || 0}
+                </div>
+                <div style={{ padding: '8px 16px', background: 'var(--sage-50)', borderRadius: 8, fontSize: '0.84rem' }}>
+                  <strong>Probation Checks:</strong> {profileData.onboarding.progress?.probation_to_active?.completed || 0} of {profileData.onboarding.progress?.probation_to_active?.total || 0}
+                </div>
+                <div style={{ padding: '8px 16px', background: 'var(--sage-50)', borderRadius: 8, fontSize: '0.84rem' }}>
+                  <strong>Blood Group:</strong> {staff.blood_group || 'Not recorded'}
                 </div>
               </div>
 
@@ -693,6 +751,7 @@ export default function StaffProfileView({ staffId, onBack, currentRole }) {
                   <thead>
                     <tr>
                       <th>Requirement</th>
+                      <th>Stage / Gate</th>
                       <th>Category</th>
                       <th>Status</th>
                       <th>Verified By</th>
@@ -701,8 +760,9 @@ export default function StaffProfileView({ staffId, onBack, currentRole }) {
                   <tbody>
                     {(profileData.onboarding.requirements || []).map((req) => (
                       <tr key={req.id}>
-                        <td style={{ fontWeight: 600 }}>{req.title || req.requirement_type_label || req.code}</td>
-                        <td style={{ fontSize: '0.8rem', color: '#64748b' }}>{req.kind || req.category}</td>
+                        <td style={{ fontWeight: 600 }}>{req.requirement_type?.label || req.title || req.code}</td>
+                        <td style={{ fontSize: '0.78rem', color: '#475569' }}>{req.requirement_type?.gate_display || req.requirement_type?.gate || '—'}</td>
+                        <td style={{ fontSize: '0.8rem', color: '#64748b' }}>{req.requirement_type?.kind_display || req.kind || '—'}</td>
                         <td>
                           <span
                             className={`badge ${
@@ -720,7 +780,7 @@ export default function StaffProfileView({ staffId, onBack, currentRole }) {
                           </span>
                         </td>
                         <td style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                          {req.verified_by_name || (req.waived ? `Waived: ${req.waive_reason || 'Approved'}` : '—')}
+                          {req.verified_by_name || (req.status === 'waived' ? `Waived: ${req.waiver_reason || 'Approved'}` : '—')}
                         </td>
                       </tr>
                     ))}
@@ -729,6 +789,81 @@ export default function StaffProfileView({ staffId, onBack, currentRole }) {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* ── TAB 4B: FEEDBACK (MANAGEMENT & PATIENT FAMILY) ───────────────── */}
+      {activeTab === 'feedback' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {canAddFeedback && (
+            <form className="card" onSubmit={handleAddProfileFeedback} style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <h3 className="card-title" style={{ margin: 0 }}>Record Management / Patient Family Feedback</h3>
+              {fbError && (
+                <div style={{ background: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', padding: '8px 10px', borderRadius: 6, fontSize: '0.82rem' }}>
+                  {fbError}
+                </div>
+              )}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10 }}>
+                <div>
+                  <label className="form-label">Feedback Source</label>
+                  <select className="form-select" value={fbSource} onChange={(e) => setFbSource(e.target.value)}>
+                    <option value="management">Management Feedback</option>
+                    <option value="patient_family">Patient Family Feedback</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label">Rating (1–5)</label>
+                  <select className="form-select" value={fbRating} onChange={(e) => setFbRating(Number(e.target.value))}>
+                    {[5, 4, 3, 2, 1].map((n) => (
+                      <option key={n} value={n}>{n} / 5</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="form-label">Comments *</label>
+                <textarea
+                  rows={2}
+                  className="form-input"
+                  placeholder="Enter management or patient family feedback notes..."
+                  value={fbComment}
+                  onChange={(e) => setFbComment(e.target.value)}
+                  required
+                />
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={fbSubmitting}>
+                  {fbSubmitting ? 'Saving…' : 'Add Feedback'}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="card" style={{ padding: 20 }}>
+            <h3 className="card-title" style={{ marginBottom: 12 }}>Recorded Feedback ({(profileData.feedbacks || []).length})</h3>
+            {!(profileData.feedbacks || []).length ? (
+              <div style={{ fontSize: '0.84rem', color: 'var(--status-grey)' }}>
+                No management or patient family feedback recorded yet.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {(profileData.feedbacks || []).map((fb) => (
+                  <div key={fb.id} style={{ padding: '10px 14px', borderRadius: 8, background: '#F8FAFC', border: '1px solid #E2E8F0', fontSize: '0.83rem' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <span className={`badge ${fb.source === 'management' ? 'badge-teal' : 'badge-green'}`} style={{ fontSize: '0.7rem' }}>
+                        {fb.source_display || fb.source}
+                      </span>
+                      <span style={{ fontWeight: 700, color: '#0F172A' }}>{fb.rating} / 5</span>
+                    </div>
+                    <div style={{ color: '#334155' }}>{fb.comment}</div>
+                    <div style={{ fontSize: '0.73rem', color: '#64748B', marginTop: 4 }}>
+                      Recorded by {fb.entered_by_name || 'Staff'} · {fb.created_at ? new Date(fb.created_at).toLocaleDateString() : ''}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

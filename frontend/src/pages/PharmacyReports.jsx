@@ -2,13 +2,17 @@ import React, { useEffect, useState } from 'react';
 import useStore from '../store/useStore';
 import { apiFetch } from '../services/api';
 import PharmacyReportModal from '../components/PharmacyReportModal';
+import { PharmacyClosingSheetCard } from '../components/PharmacyClosingSheet';
 import {
-  buildPharmacySummaryCsv,
   formatDaysSubmittedRatio,
   formatPKR,
   getDefaultPharmacyReportRange,
   getKarachiTodayISO,
 } from '../utils/adminOverviewHelpers';
+import {
+  buildFullPharmacyCsv,
+  formatClosingPKR,
+} from '../utils/pharmacyClosingSheetHelpers';
 
 const GROUP_OPTIONS = [
   { id: 'day', label: 'Daily' },
@@ -28,11 +32,13 @@ export default function PharmacyReports() {
   const [fromDate, setFromDate] = useState(initialRange.from);
   const [toDate, setToDate] = useState(initialRange.to);
   const [pharmacyFilter, setPharmacyFilter] = useState('all');
+  const [showMoreColumns, setShowMoreColumns] = useState(false);
 
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
   const [reloadTick, setReloadTick] = useState(0);
+  const [exportingCsv, setExportingCsv] = useState(false);
 
   // Daily row detail panel state
   const [selectedDate, setSelectedDate] = useState(null);
@@ -83,7 +89,7 @@ export default function PharmacyReports() {
     };
   }, [group, fromDate, toDate, pharmacyFilter, reloadTick]);
 
-  // Fetch full audit & notes when a Daily row is clicked
+  // Fetch full audit & closing sheet details when a Daily row is clicked
   useEffect(() => {
     if (!selectedDate || group !== 'day') return undefined;
     let active = true;
@@ -126,26 +132,54 @@ export default function PharmacyReports() {
     setToDate(nextDefaults.to);
   };
 
-  const handleDownloadCsv = () => {
-    const csv = buildPharmacySummaryCsv(summary);
-    if (!csv) return;
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const fLabel = summary?.from || fromDate || 'all';
-    const tLabel = summary?.to || toDate || getKarachiTodayISO();
-    link.download = `pharmacy-reports-${group}-${fLabel}-to-${tLabel}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  const handleDownloadCsv = async () => {
+    if (!summary) return;
+    setExportingCsv(true);
+    try {
+      let dailyRows = [];
+      if (group === 'day') {
+        const params = new URLSearchParams({ page_size: '200' });
+        if (summary.from) params.set('date_from', summary.from);
+        if (summary.to) params.set('date_to', summary.to);
+        if (pharmacyFilter && pharmacyFilter !== 'all') {
+          params.set('pharmacy', pharmacyFilter);
+        }
+        const res = await apiFetch(`/pharmacy/daily-reports/?${params.toString()}`);
+        if (res.ok) {
+          const data = await res.json();
+          dailyRows = Array.isArray(data) ? data : (data.results || []);
+        }
+      }
+      const csv = buildFullPharmacyCsv(summary, dailyRows);
+      if (!csv) return;
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const fLabel = summary?.from || fromDate || 'all';
+      const tLabel = summary?.to || toDate || getKarachiTodayISO();
+      link.download = `pharmacy-reports-${group}-${fLabel}-to-${tLabel}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    } finally {
+      setExportingCsv(false);
+    }
+  };
+
+  const handlePrintSheet = () => {
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+      window.print();
+    }
   };
 
   const pharmacies = summary?.pharmacies || [];
   const buckets = summary?.buckets || [];
   const totals = summary?.totals;
   const isSummaryUnavailable = Boolean(errorMsg) || summary?.available === false;
+
+  const fmtOptPKR = (v) => (v !== null && v !== undefined && v !== '' ? formatClosingPKR(v) : '—');
 
   return (
     <div>
@@ -183,10 +217,44 @@ export default function PharmacyReports() {
             grid-template-columns: 1fr;
           }
         }
+        @media print {
+          @page {
+            size: auto;
+            margin: 12mm;
+          }
+          .sidebar,
+          .topbar,
+          .no-print {
+            display: none !important;
+          }
+          html, body, .app-shell, .main-area, .page-content {
+            height: auto !important;
+            overflow: visible !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            background: #ffffff !important;
+            width: 100% !important;
+          }
+          .pharmacy-print-area {
+            border: none !important;
+            padding: 0 !important;
+            box-shadow: none !important;
+          }
+          .pharmacy-print-grid {
+            display: grid !important;
+            grid-template-columns: 1fr !important;
+            gap: 16px !important;
+          }
+          .pharmacy-sheet-printable {
+            page-break-inside: avoid;
+            break-inside: avoid;
+          }
+        }
       `}</style>
 
       {/* Filter & Action Bar */}
       <div
+        className="no-print"
         style={{
           background: '#ffffff',
           border: '1px solid #e5e7eb',
@@ -277,9 +345,9 @@ export default function PharmacyReports() {
             type="button"
             className="btn btn-ghost btn-sm"
             onClick={handleDownloadCsv}
-            disabled={loading || isSummaryUnavailable || buckets.length === 0}
+            disabled={loading || exportingCsv || isSummaryUnavailable || buckets.length === 0}
           >
-            Download CSV
+            {exportingCsv ? 'Exporting…' : 'Download CSV'}
           </button>
           {canWrite && (
             <button
@@ -295,6 +363,7 @@ export default function PharmacyReports() {
 
       {errorMsg && (
         <div
+          className="no-print"
           style={{
             marginBottom: 16,
             padding: '10px 14px',
@@ -310,7 +379,7 @@ export default function PharmacyReports() {
       )}
 
       {/* Summary Row: Per Pharmacy + Combined */}
-      <div className="pharmacy-summary-grid">
+      <div className="pharmacy-summary-grid no-print">
         {loading ? (
           <div className="admin-report-box">
             <div style={{ fontSize: '0.72rem', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#6b7280' }}>
@@ -350,7 +419,14 @@ export default function PharmacyReports() {
                 <div style={{ fontSize: '0.8rem', color: '#4b5563', marginTop: 10, lineHeight: 1.45 }}>
                   <div>
                     Sales: {formatPKR(phTotal.sales)} · Expense: {formatPKR(phTotal.expense)}
+                    {phTotal.total_profit != null ? ` · Profit: ${formatClosingPKR(phTotal.total_profit)}` : ''}
                   </div>
+                  {phTotal.cash_counted != null && (
+                    <div>
+                      Latest Cash Counted ({phTotal.latest_balance_date}):{' '}
+                      <strong>{formatClosingPKR(phTotal.cash_counted)}</strong>
+                    </div>
+                  )}
                   <div>
                     Submitted: {formatDaysSubmittedRatio(phTotal.days_submitted, phTotal.days_expected)}
                     {phTotal.avg_daily_net !== null
@@ -374,7 +450,14 @@ export default function PharmacyReports() {
                 <div style={{ fontSize: '0.8rem', color: '#4b5563', marginTop: 10, lineHeight: 1.45 }}>
                   <div>
                     Sales: {formatPKR(totals.combined.sales)} · Expense: {formatPKR(totals.combined.expense)}
+                    {totals.combined.total_profit != null ? ` · Profit: ${formatClosingPKR(totals.combined.total_profit)}` : ''}
                   </div>
+                  {totals.combined.cash_counted != null && (
+                    <div>
+                      Latest Combined Cash Counted ({totals.combined.latest_balance_date}):{' '}
+                      <strong>{formatClosingPKR(totals.combined.cash_counted)}</strong>
+                    </div>
+                  )}
                   <div>
                     Reports submitted: {totals.combined.reports_submitted} of {totals.combined.reports_expected}
                   </div>
@@ -386,7 +469,7 @@ export default function PharmacyReports() {
       </div>
 
       {/* Grouped Table */}
-      <div style={{ background: '#ffffff', border: '1px solid #e5e7eb', borderRadius: 8, marginBottom: 20 }}>
+      <div className="no-print" style={{ background: '#ffffff', border: '1px solid #e5e7eb', borderRadius: 8, marginBottom: 20 }}>
         <div style={{ padding: '14px 18px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
           <div>
             <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700, color: '#111827' }}>
@@ -394,12 +477,25 @@ export default function PharmacyReports() {
             </h3>
             <div style={{ fontSize: '0.76rem', color: '#6b7280', marginTop: 2 }}>
               Asia/Karachi dates{group === 'week' ? ' · Weeks run Monday to Sunday' : ''}
-              {group === 'day' ? ' · Click any day row to inspect notes & audit history' : ''}
+              {group === 'day' ? ' · Click any day row to open its full closing sheet & print/PDF' : ''}
             </div>
           </div>
-          <span style={{ fontSize: '0.78rem', color: '#6b7280' }}>
-            {buckets.length} {buckets.length === 1 ? 'period' : 'periods'}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setShowMoreColumns((v) => !v)}
+              style={{
+                borderColor: showMoreColumns ? '#6D28D9' : undefined,
+                color: showMoreColumns ? '#6D28D9' : undefined,
+              }}
+            >
+              {showMoreColumns ? 'Fewer columns' : 'More columns'}
+            </button>
+            <span style={{ fontSize: '0.78rem', color: '#6b7280' }}>
+              {buckets.length} {buckets.length === 1 ? 'period' : 'periods'}
+            </span>
+          </div>
         </div>
 
         <div className="data-table-wrap">
@@ -408,29 +504,46 @@ export default function PharmacyReports() {
               <tr>
                 <th>Period</th>
                 {pharmacies.map((ph) => (
-                  <th key={ph.id}>
-                    {ph.name} (Sales / Exp / Net)
-                  </th>
+                  <React.Fragment key={ph.id}>
+                    <th>{ph.name} (Sales / Exp / Net)</th>
+                    {showMoreColumns && (
+                      <>
+                        <th>{ph.name} Profit</th>
+                        <th>{ph.name} Deliv</th>
+                        <th>{ph.name} Fuel</th>
+                        <th>{ph.name} Purchase</th>
+                        <th>{ph.name} Credit Sales</th>
+                        <th>{ph.name} Pending Cash</th>
+                        <th>{ph.name} Counter / Acct</th>
+                      </>
+                    )}
+                  </React.Fragment>
                 ))}
                 <th style={{ textAlign: 'right' }}>Combined (Sales / Exp / Net)</th>
+                {showMoreColumns && (
+                  <>
+                    <th style={{ textAlign: 'right' }}>Combined Profit</th>
+                    <th style={{ textAlign: 'right' }}>Combined Latest Cash</th>
+                  </>
+                )}
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={pharmacies.length + 2} style={{ textAlign: 'center', padding: 36, color: '#6b7280' }}>
+                  <td colSpan={pharmacies.length * (showMoreColumns ? 8 : 1) + (showMoreColumns ? 4 : 2)} style={{ textAlign: 'center', padding: 36, color: '#6b7280' }}>
                     Loading…
                   </td>
                 </tr>
               ) : isSummaryUnavailable ? (
                 <tr>
-                  <td colSpan={pharmacies.length + 2} style={{ textAlign: 'center', padding: 36, color: '#6b7280' }}>
+                  <td colSpan={pharmacies.length * (showMoreColumns ? 8 : 1) + (showMoreColumns ? 4 : 2)} style={{ textAlign: 'center', padding: 36, color: '#6b7280' }}>
                     Not available
                   </td>
                 </tr>
               ) : buckets.length === 0 ? (
                 <tr>
-                  <td colSpan={pharmacies.length + 2} style={{ textAlign: 'center', padding: 36, color: '#6b7280' }}>
+                  <td colSpan={pharmacies.length * (showMoreColumns ? 8 : 1) + (showMoreColumns ? 4 : 2)} style={{ textAlign: 'center', padding: 36, color: '#6b7280' }}>
                     No reports in this range
                   </td>
                 </tr>
@@ -451,7 +564,7 @@ export default function PharmacyReports() {
                         background: isSelected ? '#f5f3ff' : undefined,
                       }}
                     >
-                      <td className="ts" style={{ fontWeight: 700 }}>
+                      <td className="ts" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
                         <div>{bucket.label}</div>
                         {(group === 'week' || group === 'month') && (
                           <div style={{ fontSize: '0.72rem', fontWeight: 500, color: '#6b7280' }}>
@@ -464,34 +577,91 @@ export default function PharmacyReports() {
                         const cell = bucket.by_pharmacy?.[String(ph.id)];
                         const notSubmitted = isDaily && !cell?.submitted;
                         return (
-                          <td key={ph.id}>
-                            {notSubmitted ? (
-                              <span style={{ fontSize: '0.8rem', color: '#6b7280', fontStyle: 'italic' }}>
-                                Not submitted
-                              </span>
-                            ) : (
-                              <div>
-                                <div className="ts" style={{ fontSize: '0.82rem' }}>
-                                  <strong>{formatPKR(cell?.sales)}</strong> / {formatPKR(cell?.expense)} /{' '}
-                                  <strong>{formatPKR(cell?.net)}</strong>
-                                </div>
-                                {(group === 'week' || group === 'month' || group === 'all') && (
-                                  <div style={{ fontSize: '0.72rem', color: '#6b7280' }}>
-                                    {formatDaysSubmittedRatio(cell?.days_submitted, cell?.days_expected)}
+                          <React.Fragment key={ph.id}>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              {notSubmitted ? (
+                                <span style={{ fontSize: '0.8rem', color: '#6b7280', fontStyle: 'italic' }}>
+                                  Not submitted
+                                </span>
+                              ) : (
+                                <div>
+                                  <div className="ts" style={{ fontSize: '0.82rem' }}>
+                                    <strong>{formatPKR(cell?.sales)}</strong> / {formatPKR(cell?.expense)} /{' '}
+                                    <strong>{formatPKR(cell?.net)}</strong>
                                   </div>
-                                )}
-                              </div>
+                                  {cell?.total_profit != null && !showMoreColumns && (
+                                    <div style={{ fontSize: '0.71rem', color: '#4b5563' }}>
+                                      Profit {formatClosingPKR(cell.total_profit)}
+                                    </div>
+                                  )}
+                                  {(group === 'week' || group === 'month' || group === 'all') && (
+                                    <div style={{ fontSize: '0.72rem', color: '#6b7280' }}>
+                                      {formatDaysSubmittedRatio(cell?.days_submitted, cell?.days_expected)}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+
+                            {showMoreColumns && (
+                              notSubmitted ? (
+                                <td colSpan="7" style={{ fontSize: '0.75rem', color: '#9ca3af', fontStyle: 'italic' }}>
+                                  Not submitted
+                                </td>
+                              ) : (
+                                <>
+                                  <td className="ts" style={{ whiteSpace: 'nowrap' }}>{fmtOptPKR(cell?.total_profit)}</td>
+                                  <td className="ts" style={{ whiteSpace: 'nowrap' }}>{cell?.home_deliveries != null ? cell.home_deliveries : '—'}</td>
+                                  <td className="ts" style={{ whiteSpace: 'nowrap' }}>{fmtOptPKR(cell?.fuel_used)}</td>
+                                  <td className="ts" style={{ whiteSpace: 'nowrap' }}>{fmtOptPKR(cell?.purchase)}</td>
+                                  <td className="ts" style={{ whiteSpace: 'nowrap' }}>{fmtOptPKR(cell?.credit_sales)}</td>
+                                  <td className="ts" style={{ whiteSpace: 'nowrap' }}>
+                                    <div>{fmtOptPKR(cell?.pending_cash)}</div>
+                                    {group !== 'day' && cell?.latest_balance_date && (
+                                      <div style={{ fontSize: '0.68rem', color: '#6b7280' }}>
+                                        as of {cell.latest_balance_date}
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td className="ts" style={{ whiteSpace: 'nowrap', fontSize: '0.76rem' }}>
+                                    <div>
+                                      {fmtOptPKR(cell?.cash_in_counter)} / {fmtOptPKR(cell?.cash_in_account)}
+                                    </div>
+                                    {cell?.cash_counted != null && (
+                                      <div style={{ color: '#4c1d95', fontWeight: 700 }}>
+                                        Counted: {formatClosingPKR(cell.cash_counted)}
+                                      </div>
+                                    )}
+                                  </td>
+                                </>
+                              )
                             )}
-                          </td>
+                          </React.Fragment>
                         );
                       })}
 
-                      <td className="ts" style={{ textAlign: 'right' }}>
+                      <td className="ts" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ fontWeight: 700 }}>{formatPKR(bucket.combined?.net)}</div>
                         <div style={{ fontSize: '0.74rem', color: '#6b7280' }}>
                           Sales {formatPKR(bucket.combined?.sales)} · Exp {formatPKR(bucket.combined?.expense)}
                         </div>
                       </td>
+
+                      {showMoreColumns && (
+                        <>
+                          <td className="ts" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            {fmtOptPKR(bucket.combined?.total_profit)}
+                          </td>
+                          <td className="ts" style={{ textAlign: 'right', whiteSpace: 'nowrap', fontSize: '0.76rem' }}>
+                            <div>{fmtOptPKR(bucket.combined?.cash_counted)}</div>
+                            {group !== 'day' && bucket.combined?.latest_balance_date && (
+                              <div style={{ fontSize: '0.68rem', color: '#6b7280' }}>
+                                latest {bucket.combined.latest_balance_date}
+                              </div>
+                            )}
+                          </td>
+                        </>
+                      )}
                     </tr>
                   );
                 })
@@ -501,9 +671,10 @@ export default function PharmacyReports() {
         </div>
       </div>
 
-      {/* Daily Detail Panel (shown when a Daily row is clicked) */}
+      {/* Daily Detail Panel (shown when a Daily row is clicked — printable as Closing Sheet) */}
       {group === 'day' && selectedDate && (
         <div
+          className="pharmacy-print-area"
           style={{
             background: '#ffffff',
             border: '1px solid #e5e7eb',
@@ -515,19 +686,24 @@ export default function PharmacyReports() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexWrap: 'wrap', gap: 10 }}>
             <div>
               <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#111827' }}>
-                Daily Report Details — {selectedDate}
+                Daily Pharmacy Closing Sheet — {selectedDate}
               </h3>
               <div style={{ fontSize: '0.78rem', color: '#6b7280', marginTop: 2 }}>
-                Per-pharmacy figures, notes, submission metadata, and audit history
+                Full branch closing sheet, submission metadata, and audit trail
               </div>
             </div>
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedDate(null)}>
-              Close Details
-            </button>
+            <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handlePrintSheet}>
+                Print / Save as PDF
+              </button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSelectedDate(null)}>
+                Close Details
+              </button>
+            </div>
           </div>
 
           {dayError && (
-            <div style={{ fontSize: '0.82rem', color: '#b91c1c', marginBottom: 12 }}>
+            <div className="no-print" style={{ fontSize: '0.82rem', color: '#b91c1c', marginBottom: 12 }}>
               {dayError}
             </div>
           )}
@@ -535,7 +711,7 @@ export default function PharmacyReports() {
           {dayLoading ? (
             <div style={{ fontSize: '0.84rem', color: '#6b7280' }}>Loading daily report details…</div>
           ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16 }}>
+            <div className="pharmacy-print-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 16 }}>
               {pharmacies.map((ph) => {
                 const rep = dayReports.find((r) => r.pharmacy === ph.id);
                 return (
@@ -543,8 +719,10 @@ export default function PharmacyReports() {
                     key={ph.id}
                     style={{ border: '1px solid #e5e7eb', borderRadius: 6, padding: 14, background: '#fafafa' }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <strong style={{ fontSize: '0.9rem', color: '#111827' }}>{ph.name}</strong>
+                    <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                      <strong style={{ fontSize: '0.9rem', color: '#111827' }}>
+                        {ph.name}{ph.location ? ` (${ph.location})` : ''}
+                      </strong>
                       {canWrite && (
                         <button
                           type="button"
@@ -558,27 +736,23 @@ export default function PharmacyReports() {
                       )}
                     </div>
 
-                    {!rep ? (
-                      <div style={{ fontSize: '0.82rem', color: '#6b7280', fontStyle: 'italic' }}>
-                        Not submitted
-                      </div>
-                    ) : (
-                      <div style={{ fontSize: '0.82rem', color: '#374151', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <PharmacyClosingSheetCard
+                      pharmacyName={ph.name}
+                      pharmacyLocation={ph.location}
+                      report={rep}
+                    />
+
+                    {rep && (
+                      <div style={{ fontSize: '0.76rem', color: '#6b7280', display: 'flex', flexDirection: 'column', gap: 2, marginTop: 4 }}>
                         <div>
-                          Sales: <strong>{formatPKR(rep.daily_sales)}</strong> · Expense:{' '}
-                          <strong>{formatPKR(rep.daily_expense)}</strong> · Net:{' '}
-                          <strong>{formatPKR(rep.net)}</strong>
-                        </div>
-                        <div>Notes: {rep.notes || '—'}</div>
-                        <div style={{ fontSize: '0.76rem', color: '#6b7280' }}>
                           Submitted by: {rep.submitted_by_name || '—'} ({new Date(rep.created_at).toLocaleString()})
                         </div>
-                        <div style={{ fontSize: '0.76rem', color: '#6b7280' }}>
+                        <div>
                           Last edited by: {rep.updated_by_name || '—'} ({new Date(rep.updated_at).toLocaleString()})
                         </div>
 
                         {rep.audit_logs?.length > 0 && (
-                          <div style={{ marginTop: 8, borderTop: '1px solid #e5e7eb', paddingTop: 8 }}>
+                          <div className="no-print" style={{ marginTop: 8, borderTop: '1px solid #e5e7eb', paddingTop: 8 }}>
                             <div style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', color: '#6b7280', marginBottom: 4 }}>
                               Audit History ({rep.audit_logs.length})
                             </div>
@@ -591,11 +765,15 @@ export default function PharmacyReports() {
                                   </div>
                                   {a.previous_values && (
                                     <div>
-                                      Prev: Sales {formatPKR(a.previous_values.daily_sales)}, Exp {formatPKR(a.previous_values.daily_expense)}
+                                      Prev: Sale {formatPKR(a.previous_values.daily_sales)}, Exp {formatPKR(a.previous_values.daily_expense)}
+                                      {a.previous_values.total_profit != null && `, Profit ${formatClosingPKR(a.previous_values.total_profit)}`}
+                                      {a.previous_values.cash_counted != null && `, Cash Counted ${formatClosingPKR(a.previous_values.cash_counted)}`}
                                     </div>
                                   )}
                                   <div>
-                                    New: Sales {formatPKR(a.new_values?.daily_sales)}, Exp {formatPKR(a.new_values?.daily_expense)}
+                                    New: Sale {formatPKR(a.new_values?.daily_sales)}, Exp {formatPKR(a.new_values?.daily_expense)}
+                                    {a.new_values?.total_profit != null && `, Profit ${formatClosingPKR(a.new_values.total_profit)}`}
+                                    {a.new_values?.cash_counted != null && `, Cash Counted ${formatClosingPKR(a.new_values.cash_counted)}`}
                                   </div>
                                 </div>
                               ))}
@@ -627,4 +805,3 @@ export default function PharmacyReports() {
     </div>
   );
 }
-

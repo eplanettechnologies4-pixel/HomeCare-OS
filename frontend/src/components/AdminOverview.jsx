@@ -170,7 +170,11 @@ export default function AdminOverview() {
     pharmacy?.available && Array.isArray(pharmacy.branches)
       ? pharmacy.branches.map((b) =>
           b.has_report_today
-            ? `${b.pharmacy_name}: Sales ${formatPKR(b.daily_sales)} · Exp ${formatPKR(b.daily_expense)}`
+            ? `${b.pharmacy_name}: Sales ${formatPKR(b.daily_sales)} · Exp ${formatPKR(b.daily_expense)}${
+                b.total_profit !== null && b.total_profit !== undefined
+                  ? ` · Profit ${formatPKR(b.total_profit)}`
+                  : ''
+              }`
             : `${b.pharmacy_name}: Report not submitted`,
         )
       : [];
@@ -306,6 +310,9 @@ export default function AdminOverview() {
               <div>
                 Combined: Sales {formatPKR(pharmacy?.combined_sales ?? 0)} · Exp{' '}
                 {formatPKR(pharmacy?.combined_expense ?? 0)}
+                {pharmacy?.combined_profit !== null && pharmacy?.combined_profit !== undefined
+                  ? ` · Profit ${formatPKR(pharmacy.combined_profit)}`
+                  : ''}
               </div>
               {pharmacyBranchLines.map((line) => (
                 <div key={line}>{line}</div>

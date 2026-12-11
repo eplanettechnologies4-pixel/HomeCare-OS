@@ -33,6 +33,7 @@ class UserProfile(models.Model):
     branch      = models.ForeignKey(Branch, on_delete=models.SET_NULL, null=True, blank=True)
     status      = models.CharField(max_length=20, default='active', choices=[('active', 'Active'), ('suspended', 'Suspended')])
     temp_password = models.CharField(max_length=100, blank=True)
+    must_change_password = models.BooleanField(default=False)
     last_login_at = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):

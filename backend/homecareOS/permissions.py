@@ -204,6 +204,7 @@ PHARMACY_ALLOWED_URL_NAMES = frozenset({
     'token_obtain_pair',
     'token_refresh',
     'auth-me',
+    'auth-change-password',
     'auth-forgot-password',
     'auth-verify-otp',
     'auth-reset-password',

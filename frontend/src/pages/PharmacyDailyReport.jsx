@@ -1,27 +1,54 @@
 import React, { useEffect, useState } from 'react';
 import useStore from '../store/useStore';
 import { apiFetch } from '../services/api';
+import { PharmacyClosingSheetForm } from '../components/PharmacyClosingSheet';
 import {
   canPharmacyUserEditReport,
   formatPKR,
   getKarachiTodayISO,
 } from '../utils/adminOverviewHelpers';
+import {
+  buildClosingSheetPayload,
+  computeCashCounted,
+  formatClosingPKR,
+  formStateFromReport,
+  getKarachiNowTimeInput,
+  isLegacyEmptyReport,
+  validateClosingSheetForm,
+} from '../utils/pharmacyClosingSheetHelpers';
+
+function extractApiFieldErrors(data) {
+  if (!data || typeof data !== 'object') return {};
+  const mapped = {};
+  Object.entries(data).forEach(([k, v]) => {
+    if (k === 'detail' || k === 'error') return;
+    if (Array.isArray(v) && v.length > 0) mapped[k] = String(v[0]);
+    else if (typeof v === 'string') mapped[k] = v;
+  });
+  return mapped;
+}
 
 export default function PharmacyDailyReport() {
   const currentUser = useStore((s) => s.currentUser);
   const todayKarachi = getKarachiTodayISO();
+  const defaultClosingName =
+    (currentUser?.full_name || currentUser?.name || currentUser?.username || '').trim();
 
   const [branch, setBranch] = useState(null);
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
 
-  // Form state
   const [editingReport, setEditingReport] = useState(null);
-  const [reportDate, setReportDate] = useState(todayKarachi);
-  const [dailySales, setDailySales] = useState('');
-  const [dailyExpense, setDailyExpense] = useState('');
-  const [notes, setNotes] = useState('');
+  const [values, setValues] = useState(() =>
+    formStateFromReport(null, {
+      defaultUserFullName: defaultClosingName,
+      defaultDate: todayKarachi,
+      defaultTime: getKarachiNowTimeInput(),
+    }),
+  );
+  const [fieldErrors, setFieldErrors] = useState({});
+  const [confirming, setConfirming] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
   const [formSuccess, setFormSuccess] = useState('');
@@ -82,76 +109,88 @@ export default function PharmacyDailyReport() {
 
   const resetForm = () => {
     setEditingReport(null);
-    setReportDate(getKarachiTodayISO());
-    setDailySales('');
-    setDailyExpense('');
-    setNotes('');
+    setConfirming(false);
+    setFieldErrors({});
     setFormError('');
+    setValues(
+      formStateFromReport(null, {
+        defaultUserFullName: defaultClosingName,
+        defaultDate: getKarachiTodayISO(),
+        defaultTime: getKarachiNowTimeInput(),
+      }),
+    );
   };
 
   const handleStartEdit = (rep) => {
     setEditingReport(rep);
-    setReportDate(rep.report_date);
-    setDailySales(String(rep.daily_sales ?? '0'));
-    setDailyExpense(String(rep.daily_expense ?? '0'));
-    setNotes(rep.notes || '');
+    setConfirming(false);
+    setFieldErrors({});
     setFormError('');
     setFormSuccess('');
+    setValues(
+      formStateFromReport(rep, {
+        defaultUserFullName: defaultClosingName,
+        defaultDate: rep.report_date,
+        defaultTime: getKarachiNowTimeInput(),
+      }),
+    );
   };
 
-  const salesNum = Number(dailySales);
-  const expenseNum = Number(dailyExpense);
-  const netPreview =
-    dailySales !== '' &&
-    dailyExpense !== '' &&
-    Number.isFinite(salesNum) &&
-    Number.isFinite(expenseNum)
-      ? salesNum - expenseNum
-      : null;
+  const handleChangeField = (key, val) => {
+    setValues((prev) => ({ ...prev, [key]: val }));
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    setFormError('');
+  };
 
   const matchingExistingForDate = !editingReport
-    ? reports.find((r) => r.report_date === reportDate)
+    ? reports.find((r) => r.report_date === values.report_date)
     : editingReport;
+  const targetReport = editingReport || matchingExistingForDate || null;
+  const isLegacyExisting = Boolean(targetReport && isLegacyEmptyReport(targetReport));
 
-  const handleSubmit = async (e) => {
+  const handleReviewSubmit = (e) => {
     e.preventDefault();
     setFormError('');
     setFormSuccess('');
 
-    if (!reportDate) {
-      setFormError('Report date is required.');
-      return;
-    }
-    if (reportDate > todayKarachi) {
-      setFormError('Report date cannot be in the future (Asia/Karachi).');
-      return;
-    }
-    if (dailySales === '' || !Number.isFinite(salesNum) || salesNum < 0) {
-      setFormError('Total sales must be a non-negative number.');
-      return;
-    }
-    if (dailyExpense === '' || !Number.isFinite(expenseNum) || expenseNum < 0) {
-      setFormError('Total expense must be a non-negative number.');
-      return;
-    }
-
-    const targetReport = editingReport || matchingExistingForDate;
     if (targetReport && !canPharmacyUserEditReport(targetReport.report_date, todayKarachi)) {
       setFormError('Pharmacy accounts can only edit reports for today or yesterday (Asia/Karachi).');
       return;
     }
 
+    const check = validateClosingSheetForm(values, {
+      isLegacyUnfilledEdit: isLegacyExisting,
+      todayKarachiISO: todayKarachi,
+    });
+    setFieldErrors(check.errors);
+    if (!check.valid) {
+      setFormError('Please fix the highlighted closing sheet fields before continuing.');
+      return;
+    }
+    setConfirming(true);
+  };
+
+  const handleConfirmSubmit = async () => {
+    setFormError('');
+    setFormSuccess('');
+
+    if (targetReport && !canPharmacyUserEditReport(targetReport.report_date, todayKarachi)) {
+      setFormError('Pharmacy accounts can only edit reports for today or yesterday (Asia/Karachi).');
+      setConfirming(false);
+      return;
+    }
+
     setSubmitting(true);
     try {
-      const payload = {
-        report_date: reportDate,
-        daily_sales: salesNum.toFixed(2),
-        daily_expense: expenseNum.toFixed(2),
-        notes: notes.trim(),
-      };
-      if (branch?.id) {
-        payload.pharmacy = branch.id;
-      }
+      const payload = buildClosingSheetPayload(values, {
+        pharmacyId: branch?.id || currentUser?.pharmacy_id || null,
+        isLegacyUnfilledEdit: isLegacyExisting,
+      });
 
       const url = targetReport
         ? `/pharmacy/daily-reports/${targetReport.id}/`
@@ -164,39 +203,40 @@ export default function PharmacyDailyReport() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setFormError(
-          data.detail ||
-            data.report_date?.[0] ||
-            data.daily_sales?.[0] ||
-            data.daily_expense?.[0] ||
-            'Failed to save daily report.',
-        );
+        const apiFieldErrs = extractApiFieldErrors(data);
+        setFieldErrors(apiFieldErrs);
+        const firstFieldMsg = Object.values(apiFieldErrs)[0];
+        setFormError(data.detail || data.error || firstFieldMsg || 'Failed to save daily report.');
+        setConfirming(false);
       } else {
         setFormSuccess(
           targetReport
-            ? `Updated report for ${data.report_date}.`
-            : `Submitted daily report for ${data.report_date}.`,
+            ? `Updated Daily Pharmacy Report for ${data.report_date}.`
+            : `Submitted Daily Pharmacy Report for ${data.report_date}.`,
         );
         resetForm();
         await refreshData();
       }
     } catch (err) {
       setFormError(err.message || 'Network error while saving report.');
+      setConfirming(false);
     } finally {
       setSubmitting(false);
     }
   };
 
   const pharmacyDisplayName = branch?.name || currentUser?.pharmacy_name || 'Assigned Pharmacy';
+  const pharmacyLocation = branch?.location || currentUser?.pharmacy_location || '';
 
   return (
-    <div style={{ maxWidth: 980 }}>
-      <div style={{ marginBottom: 20 }}>
-        <h2 style={{ margin: 0, fontSize: '1.3rem', fontWeight: 700, color: '#111827' }}>
-          {pharmacyDisplayName} — Daily Report
+    <div style={{ maxWidth: 1020 }}>
+      <div style={{ marginBottom: 18 }}>
+        <h2 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 700, color: '#111827' }}>
+          Daily Pharmacy Report
         </h2>
         <p style={{ margin: '4px 0 0', fontSize: '0.84rem', color: '#6b7280' }}>
-          Submit total daily sales and expenses (Asia/Karachi). Edits are allowed for today and yesterday only.
+          {pharmacyDisplayName}
+          {pharmacyLocation ? ` · ${pharmacyLocation}` : ''} · Edits are allowed for today and yesterday only (Asia/Karachi).
         </p>
       </div>
 
@@ -206,7 +246,7 @@ export default function PharmacyDailyReport() {
         </div>
       )}
 
-      {/* Daily Entry Form */}
+      {/* Daily Closing Sheet Card */}
       <div
         style={{
           background: '#ffffff',
@@ -217,114 +257,42 @@ export default function PharmacyDailyReport() {
           marginBottom: 24,
         }}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-          <div style={{ fontSize: '0.88rem', fontWeight: 700, color: '#111827' }}>
-            {editingReport
-              ? `Edit Report (${editingReport.report_date})`
+        <PharmacyClosingSheetForm
+          heading={
+            editingReport
+              ? `Daily Pharmacy Report — Edit (${editingReport.report_date})`
               : matchingExistingForDate
-              ? `Update Existing Report (${matchingExistingForDate.report_date})`
-              : 'Submit Daily Figures'}
+              ? `Daily Pharmacy Report — Update (${matchingExistingForDate.report_date})`
+              : 'Daily Pharmacy Report'
+          }
+          branchName={pharmacyDisplayName}
+          branchLocation={pharmacyLocation}
+          values={values}
+          onChangeField={handleChangeField}
+          fieldErrors={fieldErrors}
+          dateDisabled={Boolean(editingReport)}
+          todayKarachi={todayKarachi}
+          isLegacyExisting={isLegacyExisting}
+          confirming={confirming}
+          submitting={submitting}
+          onReviewSubmit={handleReviewSubmit}
+          onConfirmSubmit={handleConfirmSubmit}
+          onCancelConfirm={() => setConfirming(false)}
+          onCancelEdit={editingReport ? resetForm : null}
+          submitLabel={targetReport ? 'Review Changes' : 'Review & Submit Report'}
+          confirmLabel={targetReport ? 'Confirm & Update Report' : 'Confirm & Submit Report'}
+        />
+
+        {formError && (
+          <div style={{ marginTop: 12, fontSize: '0.82rem', color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 6, padding: '8px 10px' }}>
+            {formError}
           </div>
-          {editingReport && (
-            <button type="button" className="btn btn-ghost btn-sm" onClick={resetForm}>
-              Cancel Edit
-            </button>
-          )}
-        </div>
-
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12 }}>
-            <div>
-              <label className="form-label" style={{ fontSize: '0.8rem' }}>Report Date</label>
-              <input
-                type="date"
-                className="form-input"
-                value={reportDate}
-                max={todayKarachi}
-                disabled={Boolean(editingReport)}
-                onChange={(e) => setReportDate(e.target.value)}
-                required
-              />
-            </div>
-
-            <div>
-              <label className="form-label" style={{ fontSize: '0.8rem' }}>Total Sales (PKR)</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                className="form-input"
-                placeholder="0"
-                value={dailySales}
-                onChange={(e) => setDailySales(e.target.value)}
-                required
-              />
-            </div>
-
-            <div>
-              <label className="form-label" style={{ fontSize: '0.8rem' }}>Total Expense (PKR)</label>
-              <input
-                type="number"
-                step="0.01"
-                min="0"
-                className="form-input"
-                placeholder="0"
-                value={dailyExpense}
-                onChange={(e) => setDailyExpense(e.target.value)}
-                required
-              />
-            </div>
+        )}
+        {formSuccess && (
+          <div style={{ marginTop: 12, fontSize: '0.82rem', color: '#065f46', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: 6, padding: '8px 10px' }}>
+            {formSuccess}
           </div>
-
-          <div>
-            <label className="form-label" style={{ fontSize: '0.8rem' }}>Notes (Optional)</label>
-            <textarea
-              className="form-input"
-              rows={2}
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Optional daily closing notes"
-            />
-          </div>
-
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: 12,
-              background: '#f9fafb',
-              border: '1px solid #e5e7eb',
-              borderRadius: 6,
-              padding: '8px 12px',
-              fontSize: '0.84rem',
-            }}
-          >
-            <span>
-              Calculated Net (Sales − Expense):{' '}
-              <strong>{netPreview !== null ? formatPKR(netPreview) : '—'}</strong>
-            </span>
-            <button type="submit" className="btn btn-primary btn-sm" disabled={submitting || loading}>
-              {submitting
-                ? 'Saving…'
-                : editingReport || matchingExistingForDate
-                ? 'Save Changes'
-                : 'Submit Daily Report'}
-            </button>
-          </div>
-
-          {formError && (
-            <div style={{ fontSize: '0.82rem', color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 6, padding: '8px 10px' }}>
-              {formError}
-            </div>
-          )}
-          {formSuccess && (
-            <div style={{ fontSize: '0.82rem', color: '#065f46', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: 6, padding: '8px 10px' }}>
-              {formSuccess}
-            </div>
-          )}
-        </form>
+        )}
       </div>
 
       {/* Last 30 Reports List */}
@@ -341,39 +309,55 @@ export default function PharmacyDailyReport() {
             <thead>
               <tr>
                 <th>Date</th>
-                <th>Total Sales</th>
+                <th>Invoices</th>
+                <th>Total Sale</th>
+                <th>Total Profit</th>
                 <th>Total Expense</th>
-                <th>Net</th>
-                <th>Notes</th>
-                <th>Updated By</th>
+                <th>Cash Counted</th>
+                <th>Closing Person</th>
                 <th style={{ textAlign: 'right' }}>Action</th>
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="7" style={{ textAlign: 'center', padding: 28, color: '#6b7280' }}>
+                  <td colSpan="8" style={{ textAlign: 'center', padding: 28, color: '#6b7280' }}>
                     Loading reports…
                   </td>
                 </tr>
               ) : reports.length === 0 ? (
                 <tr>
-                  <td colSpan="7" style={{ textAlign: 'center', padding: 28, color: '#6b7280' }}>
+                  <td colSpan="8" style={{ textAlign: 'center', padding: 28, color: '#6b7280' }}>
                     No daily reports submitted yet.
                   </td>
                 </tr>
               ) : (
                 reports.map((rep) => {
                   const editable = canPharmacyUserEditReport(rep.report_date, todayKarachi);
+                  const cc =
+                    rep.cash_counted != null
+                      ? rep.cash_counted
+                      : computeCashCounted(rep.cash_in_counter, rep.cash_in_account);
                   return (
                     <tr key={rep.id}>
                       <td className="ts" style={{ fontWeight: 600 }}>{rep.report_date}</td>
+                      <td className="ts" style={{ fontSize: '0.78rem', color: '#4b5563' }}>
+                        {rep.first_invoice || rep.last_invoice
+                          ? `${rep.first_invoice || '—'} → ${rep.last_invoice || '—'}`
+                          : '—'}
+                      </td>
                       <td className="ts">{formatPKR(rep.daily_sales)}</td>
+                      <td className="ts">
+                        {rep.total_profit != null ? formatClosingPKR(rep.total_profit) : '—'}
+                      </td>
                       <td className="ts">{formatPKR(rep.daily_expense)}</td>
-                      <td className="ts" style={{ fontWeight: 700 }}>{formatPKR(rep.net)}</td>
-                      <td style={{ fontSize: '0.82rem', color: '#4b5563' }}>{rep.notes || '—'}</td>
-                      <td style={{ fontSize: '0.8rem', color: '#6b7280' }}>
-                        {rep.updated_by_name || rep.submitted_by_name || '—'}
+                      <td className="ts" style={{ fontWeight: 600 }}>
+                        {cc != null ? formatClosingPKR(cc) : '—'}
+                      </td>
+                      <td style={{ fontSize: '0.8rem', color: '#4b5563' }}>
+                        {rep.closing_person_name
+                          ? `${rep.closing_person_name}${rep.closing_person_initials ? ` (${rep.closing_person_initials})` : ''}`
+                          : rep.updated_by_name || rep.submitted_by_name || '—'}
                       </td>
                       <td style={{ textAlign: 'right' }}>
                         {editable ? (
@@ -399,4 +383,3 @@ export default function PharmacyDailyReport() {
     </div>
   );
 }
-

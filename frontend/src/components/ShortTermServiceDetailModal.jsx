@@ -1,10 +1,32 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   X, Clock, User, Phone, MapPin, FileText, ShieldCheck,
-  AlertTriangle, CheckCircle2, Receipt, Plus, CornerDownRight, UserPlus
+  AlertTriangle, CheckCircle2, Receipt, Plus, CornerDownRight, UserPlus, UserCheck
 } from 'lucide-react';
 import { apiFetch } from '../services/api';
 import useStore from '../store/useStore';
+import { normalizeSheetRoleKey } from '../utils/staffSheetHelpers';
+
+const CLINICAL_ROLE_SET = new Set(['doctor', 'nurse', 'physio', 'speech', 'psychologist', 'dietician']);
+const DURATION_HOURS = {
+  '1_hour': 1,
+  '2_hours': 2,
+  '4_hours': 4,
+  '8_hours': 8,
+  '12_hours': 12,
+};
+
+function computeEndTime(startHHMM, durationKey) {
+  const [hStr, mStr] = String(startHHMM || '10:00').split(':');
+  const startH = parseInt(hStr, 10);
+  const startM = parseInt(mStr, 10);
+  if (Number.isNaN(startH) || Number.isNaN(startM)) return '12:00';
+  const hrs = DURATION_HOURS[durationKey] || 2;
+  const totalMins = (startH * 60 + startM + hrs * 60) % (24 * 60);
+  const eh = String(Math.floor(totalMins / 60)).padStart(2, '0');
+  const em = String(totalMins % 60).padStart(2, '0');
+  return `${eh}:${em}`;
+}
 
 function formatPkt(dtStr) {
   if (!dtStr) return '—';
@@ -27,10 +49,22 @@ export default function ShortTermServiceDetailModal({ booking, onClose, onUpdate
   const navigateWithTarget = useStore((s) => s.navigateWithTarget);
   const fetchBookings = useStore((s) => s.fetchBookings);
   const convertPatientToLongTerm = useStore((s) => s.convertPatientToLongTerm);
+  const staff = useStore((s) => s.staff) || [];
+  const fetchStaff = useStore((s) => s.fetchStaff);
 
   const [notes, setNotes] = useState([]);
   const [notesLoading, setNotesLoading] = useState(false);
   const [notesError, setNotesError] = useState('');
+
+  // Short-term staff assignment inline panel
+  const [showAssignStaff, setShowAssignStaff] = useState(false);
+  const defaultDate = booking?.scheduled_time ? String(booking.scheduled_time).slice(0, 10) : new Date().toISOString().slice(0, 10);
+  const [assignStaffId, setAssignStaffId] = useState(booking?.assigned_staff ? String(booking.assigned_staff.id || booking.assigned_staff) : '');
+  const [assignDate, setAssignDate] = useState(defaultDate);
+  const [assignStartTime, setAssignStartTime] = useState('10:00');
+  const [assignDuration, setAssignDuration] = useState(booking?.shift_duration || '2_hours');
+  const [assigning, setAssigning] = useState(false);
+  const [assignResult, setAssignResult] = useState(null); // { ok, text }
 
   const [showAddNote, setShowAddNote] = useState(false);
   const [correctsId, setCorrectsId] = useState(null);
@@ -50,7 +84,17 @@ export default function ShortTermServiceDetailModal({ booking, onClose, onUpdate
 
   const canConvertLongTerm = ['super_admin', 'admin'].includes(currentRole);
   const canOverrideComplete = ['super_admin', 'admin', 'care_manager'].includes(currentRole);
+  const canAssignStaff = ['super_admin', 'admin', 'branch_manager', 'care_manager'].includes(currentRole);
   const canAddServiceNote = ['super_admin', 'admin', 'branch_manager', 'care_manager', 'nurse', 'doctor', 'physiotherapist', 'physio', 'speech_therapist', 'speech', 'psychotherapist', 'psychologist', 'dietician', 'nutritionist'].includes(currentRole);
+
+  useEffect(() => {
+    if (staff.length === 0) fetchStaff();
+  }, [staff.length, fetchStaff]);
+
+  const activeClinicalStaff = useMemo(
+    () => (staff || []).filter((s) => s.is_active && CLINICAL_ROLE_SET.has(normalizeSheetRoleKey(s.role))),
+    [staff]
+  );
 
   const loadNotes = useCallback(async () => {
     if (!booking?.id) return;
@@ -166,6 +210,49 @@ export default function ShortTermServiceDetailModal({ booking, onClose, onUpdate
     }
   };
 
+  const handleAssignShortTermStaff = async (e) => {
+    e.preventDefault();
+    if (!assignStaffId || !patientId) {
+      setAssignResult({ ok: false, text: 'Please select an active clinical staff member.' });
+      return;
+    }
+    setAssigning(true);
+    setAssignResult(null);
+    try {
+      const endTime = computeEndTime(assignStartTime, assignDuration);
+      const res = await apiFetch('/staff/roster/assign-patient-duty/', {
+        method: 'POST',
+        body: JSON.stringify({
+          patient_id: Number(patientId),
+          care_type: 'SHORT_TERM',
+          booking_id: booking.id,
+          staff_id: Number(assignStaffId),
+          date: assignDate,
+          start_time: assignStartTime,
+          end_time: endTime,
+          shift_duration: assignDuration,
+          service_type: booking.service_type || 'short_service',
+          requested_item: booking.requested_item || '',
+          amount: booking.amount || 0,
+          transport_mode: booking.transport_mode || 'none',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAssignResult({ ok: false, text: data.error || data.detail || `Failed to assign staff (${res.status}).` });
+      } else {
+        setAssignResult({ ok: true, text: data.message || 'Staff assigned to short-term service.' });
+        setShowAssignStaff(false);
+        await fetchBookings();
+        if (onUpdated) onUpdated();
+      }
+    } catch (err) {
+      setAssignResult({ ok: false, text: err?.message || 'Network error assigning staff.' });
+    } finally {
+      setAssigning(false);
+    }
+  };
+
   return (
     <div>
       <div className="drawer-backdrop" onClick={onClose} />
@@ -262,6 +349,20 @@ export default function ShortTermServiceDetailModal({ booking, onClose, onUpdate
               <Receipt size={14} /> View Billing ({booking.payment_status_display || booking.payment_status || 'Invoice'})
             </button>
 
+            {canAssignStaff && !isAlreadyLongTerm && booking.status !== 'completed' && booking.status !== 'cancelled' && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setAssignResult(null);
+                  setShowAssignStaff((v) => !v);
+                }}
+                style={{ gap: 6, color: '#4C1D95', borderColor: '#C4B5FD', background: '#FAF5FF', fontWeight: 700 }}
+              >
+                <UserCheck size={14} /> Assign staff
+              </button>
+            )}
+
             {canOverrideComplete && booking.status !== 'completed' && booking.status !== 'cancelled' && (
               <button
                 type="button"
@@ -284,6 +385,65 @@ export default function ShortTermServiceDetailModal({ booking, onClose, onUpdate
               </button>
             )}
           </div>
+
+          {assignResult && (
+            <div style={{
+              padding: '9px 12px',
+              borderRadius: 8,
+              background: assignResult.ok ? '#ECFDF5' : '#FEF2F2',
+              border: `1px solid ${assignResult.ok ? '#A7F3D0' : '#FECACA'}`,
+              color: assignResult.ok ? '#065F46' : '#991B1B',
+              fontSize: '0.82rem',
+              fontWeight: 600,
+            }}>
+              {assignResult.text}
+            </div>
+          )}
+
+          {showAssignStaff && (
+            <form onSubmit={handleAssignShortTermStaff} style={{ background: '#FAF5FF', border: '1px solid #DDD6FE', borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ fontSize: '0.82rem', fontWeight: 800, color: '#4C1D95', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <UserCheck size={14} /> Assign Staff to Short-Term Service
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+                <div>
+                  <label className="form-label" style={{ fontSize: '0.75rem' }}>Active Clinical Staff *</label>
+                  <select className="form-select" value={assignStaffId} onChange={(e) => setAssignStaffId(e.target.value)} required>
+                    <option value="">Select staff…</option>
+                    {activeClinicalStaff.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.full_name} ({s.role_display || s.role})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: '0.75rem' }}>Date *</label>
+                  <input type="date" className="form-input" value={assignDate} onChange={(e) => setAssignDate(e.target.value)} required />
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: '0.75rem' }}>Start Time *</label>
+                  <input type="time" className="form-input" value={assignStartTime} onChange={(e) => setAssignStartTime(e.target.value)} required />
+                </div>
+                <div>
+                  <label className="form-label" style={{ fontSize: '0.75rem' }}>Duration</label>
+                  <select className="form-select" value={assignDuration} onChange={(e) => setAssignDuration(e.target.value)}>
+                    <option value="1_hour">1 Hour</option>
+                    <option value="2_hours">2 Hours</option>
+                    <option value="4_hours">4 Hours</option>
+                    <option value="8_hours">8 Hours</option>
+                    <option value="12_hours">12 Hours</option>
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setShowAssignStaff(false)} disabled={assigning}>Cancel</button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={assigning}>
+                  {assigning ? 'Assigning…' : 'Confirm Assign'}
+                </button>
+              </div>
+            </form>
+          )}
 
           {showOverrideForm && (
             <form onSubmit={handleAdminOverride} style={{ background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>

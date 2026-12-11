@@ -125,6 +125,7 @@ class MedicineOrderItem(models.Model):
 class Pharmacy(models.Model):
     """Physical pharmacy location (seeded as Pharmacy 1 and Pharmacy 2, renameable by admin)."""
     name = models.CharField(max_length=120, unique=True)
+    location = models.TextField(blank=True, null=True)
     assigned_user = models.OneToOneField(
         'auth.User',
         on_delete=models.SET_NULL,
@@ -166,6 +167,61 @@ class PharmacyDailyReport(models.Model):
         decimal_places=2,
         validators=[MinValueValidator(Decimal('0.00'))],
     )
+    first_invoice = models.CharField(max_length=64, null=True, blank=True)
+    last_invoice = models.CharField(max_length=64, null=True, blank=True)
+    total_profit = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    home_deliveries = models.PositiveIntegerField(null=True, blank=True)
+    fuel_used = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    purchase = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    credit_sales = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    pending_cash = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    cash_in_counter = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    cash_in_account = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal('0.00'))],
+    )
+    closing_time = models.TimeField(null=True, blank=True)
+    closing_person_name = models.CharField(max_length=150, null=True, blank=True)
+    closing_person_initials = models.CharField(max_length=10, null=True, blank=True)
     notes = models.TextField(blank=True, default='')
     submitted_by = models.ForeignKey(
         'auth.User',
@@ -199,6 +255,12 @@ class PharmacyDailyReport(models.Model):
     @property
     def net(self):
         return self.daily_sales - self.daily_expense
+
+    @property
+    def cash_counted(self):
+        if self.cash_in_counter is None and self.cash_in_account is None:
+            return None
+        return (self.cash_in_counter or Decimal('0.00')) + (self.cash_in_account or Decimal('0.00'))
 
     def delete(self, *args, **kwargs):
         raise ValidationError('Physical deletion of pharmacy daily reports is prohibited.')

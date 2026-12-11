@@ -53,7 +53,7 @@ class Patient(models.Model):
     patient_code = models.CharField(max_length=50, blank=True, default='', verbose_name='Special Patient Code')
     first_name = models.CharField(max_length=100)
     last_name = models.CharField(max_length=100)
-    date_of_birth = models.DateField()
+    date_of_birth = models.DateField(null=True, blank=True)
     gender = models.CharField(max_length=1, choices=Gender.choices)
     national_id = models.CharField(max_length=30, blank=True)
     source = models.CharField(
@@ -70,13 +70,15 @@ class Patient(models.Model):
 
     # ── Location (ENCRYPTED PHI) ──────────────────────────────────────────────
     address = encrypt(models.TextField())
+    area_city = models.CharField(max_length=150, blank=True, default='', verbose_name='Area / City')
+    email = models.EmailField(max_length=254, blank=True, default='')
 
     # ── Geographic coordinates (unencrypted — numeric, non-identifying) ───────
     latitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
     longitude = models.DecimalField(max_digits=9, decimal_places=6, null=True, blank=True)
 
     # ── Clinical (ENCRYPTED PHI) ──────────────────────────────────────────────
-    primary_diagnosis = encrypt(models.TextField())
+    primary_diagnosis = encrypt(models.TextField(blank=True, default=''))
     secondary_diagnoses = encrypt(models.TextField(blank=True))
     allergies = encrypt(models.TextField(blank=True))
     blood_type = encrypt(models.CharField(max_length=5, blank=True))
@@ -106,9 +108,57 @@ class Patient(models.Model):
         db_index=True,
         help_text='Patient service classification: LONG_TERM (admitted) vs SHORT_TERM (one-off)',
     )
+    class RequiredShift(models.TextChoices):
+        MORNING = 'morning', 'Morning'
+        NIGHT = 'night', 'Night'
+        TWENTY_FOUR_HOURS = '24h', '24 Hours'
+
+    class DefaultTransportMode(models.TextChoices):
+        NONE = 'none', 'No Transport Needed'
+        COMPANY_DAILY = 'company_daily', 'By Company Daily'
+        BY_PATIENT = 'by_patient', 'By Patient'
+
+    class StaffGenderPreference(models.TextChoices):
+        ANY = 'any', 'Any'
+        FEMALE = 'female', 'Female'
+        MALE = 'male', 'Male'
+
     assigned_care_manager = models.ForeignKey(
         'staff.StaffMember', on_delete=models.SET_NULL,
         null=True, blank=True, related_name='managed_patients'
+    )
+    default_supervisor = models.ForeignKey(
+        'staff.StaffMember', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='default_supervised_patients',
+        verbose_name='Default Shift Supervisor',
+    )
+    default_driver = models.ForeignKey(
+        'staff.StaffMember', on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='default_driven_patients',
+        verbose_name='Default Driver',
+    )
+    default_transport_mode = models.CharField(
+        max_length=20,
+        choices=DefaultTransportMode.choices,
+        null=True, blank=True,
+        verbose_name='Default Transport Mode',
+    )
+    admission_date = models.DateField(null=True, blank=True)
+    expected_end_date = models.DateField(null=True, blank=True)
+    referring_doctor = models.CharField(max_length=150, blank=True, default='')
+    referring_doctor_details = models.TextField(blank=True, default='')
+    nurses_needed = models.PositiveSmallIntegerField(null=True, blank=True)
+    required_shift = models.CharField(
+        max_length=20,
+        choices=RequiredShift.choices,
+        null=True, blank=True,
+    )
+    services_needed = models.TextField(null=True, blank=True, default='')
+    special_instructions = models.TextField(blank=True, default='')
+    staff_gender_preference = models.CharField(
+        max_length=20,
+        choices=StaffGenderPreference.choices,
+        null=True, blank=True,
     )
     is_active = models.BooleanField(default=True)
 

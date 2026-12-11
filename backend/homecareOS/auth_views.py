@@ -23,8 +23,9 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.throttling import AnonRateThrottle
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from rest_framework_simplejwt.views import TokenObtainPairView
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer, TokenRefreshSerializer
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from rest_framework_simplejwt.exceptions import InvalidToken
 
 logger = logging.getLogger(__name__)
 
@@ -96,6 +97,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                 'platform_allowed': 'web'
             })
 
+        profile_obj = getattr(user, 'profile', None)
         data['user'] = {
             'id': user.id,
             'username': user.username,
@@ -108,12 +110,14 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
                 else (role or '').replace('_', ' ').title()
             ),
             'platform_allowed': platform_allowed,
+            'must_change_password': bool(getattr(profile_obj, 'must_change_password', False)),
             'staff_id': staff_member.id if staff_member else None,
             'employee_id': staff_member.employee_id if staff_member else None,
             'lifecycle_stage': getattr(staff_member, 'lifecycle_stage', None) if staff_member else None,
             'lifecycle_stage_display': staff_member.get_lifecycle_stage_display() if staff_member else None,
             'pharmacy_id': pharmacy_branch.id if pharmacy_branch else None,
             'pharmacy_name': pharmacy_branch.name if pharmacy_branch else None,
+            'pharmacy_location': pharmacy_branch.location if pharmacy_branch else None,
         }
 
         return data
@@ -121,6 +125,23 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
 
 class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
+
+
+class CustomTokenRefreshSerializer(TokenRefreshSerializer):
+    """
+    Ensures deactivated users (is_active=False) cannot mint fresh access tokens
+    via a previously issued refresh token.
+    """
+    def validate(self, attrs):
+        refresh = self.token_class(attrs['refresh'])
+        user_id = refresh.get('user_id')
+        if not user_id or not User.objects.filter(pk=user_id, is_active=True).exists():
+            raise InvalidToken('User account is inactive or no longer exists.')
+        return super().validate(attrs)
+
+
+class CustomTokenRefreshView(TokenRefreshView):
+    serializer_class = CustomTokenRefreshSerializer
 
 
 # ── 1. WHO AM I ───────────────────────────────────────────────────────────────
@@ -154,6 +175,7 @@ class MeView(APIView):
             pass  # admin-only accounts may have no StaffMember
 
         # Build the response payload
+        user_profile = getattr(user, 'profile', None)
         payload = {
             'id': user.id,
             'full_name': f'{user.first_name} {user.last_name}'.strip() or user.username,
@@ -161,6 +183,7 @@ class MeView(APIView):
             'username': user.username,
             'is_staff': user.is_staff,
             'is_superuser': user.is_superuser,
+            'must_change_password': bool(getattr(user_profile, 'must_change_password', False)),
         }
 
         if staff_member:
@@ -213,6 +236,7 @@ class MeView(APIView):
                     'platform_allowed': 'web',
                     'pharmacy_id': pharmacy_branch.id if pharmacy_branch else None,
                     'pharmacy_name': pharmacy_branch.name if pharmacy_branch else None,
+                    'pharmacy_location': pharmacy_branch.location if pharmacy_branch else None,
                 })
             elif profile_role == 'patient_family' or linked_patient is not None:
                 # Family / patient portal account — mobile access is permitted
@@ -511,4 +535,50 @@ class StaffActivateView(APIView):
         return Response({
             'success': True,
             'message': 'Account activated successfully. You can now log in with your new password.'
+        }, status=status.HTTP_200_OK)
+
+
+class ChangePasswordView(APIView):
+    """
+    POST /api/auth/change-password/
+    Allows an authenticated user to change their password and clears must_change_password.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from django.contrib.auth.password_validation import validate_password
+        from django.core.exceptions import ValidationError as DjangoValidationError
+
+        current_password = (request.data.get('current_password') or '').strip()
+        new_password = (request.data.get('new_password') or '').strip()
+
+        if not current_password or not new_password:
+            return Response(
+                {'error': 'current_password and new_password are required.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        user = request.user
+        if not user.check_password(current_password):
+            return Response(
+                {'error': 'Current password is incorrect.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            validate_password(new_password, user=user)
+        except DjangoValidationError as e:
+            return Response({'password': list(e.messages)}, status=status.HTTP_400_BAD_REQUEST)
+
+        user.set_password(new_password)
+        user.save(update_fields=['password'])
+
+        profile = getattr(user, 'profile', None)
+        if profile is not None and getattr(profile, 'must_change_password', False):
+            profile.must_change_password = False
+            profile.save(update_fields=['must_change_password'])
+
+        return Response({
+            'detail': 'Password updated successfully.',
+            'must_change_password': False,
         }, status=status.HTTP_200_OK)

@@ -1212,7 +1212,9 @@ class PatientDutySummaryView(APIView):
         from bookings.models import Booking
         from bookings.serializers import BookingListSerializer
 
-        patient = Patient.objects.select_related('assigned_care_manager', 'portal_user').filter(pk=pk).first()
+        patient = Patient.objects.select_related(
+            'assigned_care_manager', 'default_supervisor', 'default_driver', 'portal_user'
+        ).filter(pk=pk).first()
         if not patient:
             return Response({'detail': 'Patient not found.'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1370,6 +1372,139 @@ class PatientDutyAssignView(APIView):
                 else f"Assigned short-term service shift for {patient.full_name}."
             ),
         }, status=status.HTTP_201_CREATED)
+
+
+class DutyConfigView(APIView):
+    """
+    GET /api/staff/roster/duty-config/
+    Single source of truth for provisional shift defaults, period options, and bulk limits.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if not _can_schedule_duty(request.user):
+            return Response(
+                {'detail': 'You do not have permission to view duty configuration.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        from .duty_service import get_duty_config
+        return Response(get_duty_config(), status=status.HTTP_200_OK)
+
+
+class PatientDutyBulkAssignView(APIView):
+    """
+    POST /api/staff/roster/assign-patient-duties-bulk/
+    Bulk multi-staff duty assignment for LONG_TERM patients.
+    Executes each staff member in a separate transaction and returns HTTP 200
+    with per-staff status ('created' | 'merged' | 'skipped' | 'error') and summary.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request):
+        if not _can_schedule_duty(request.user):
+            return Response(
+                {'detail': 'You do not have permission to assign staff duties.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from patients.models import Patient
+        from .duty_service import assign_patient_duties_bulk
+        from rest_framework.exceptions import PermissionDenied, ValidationError
+
+        patient_id = request.data.get('patient_id')
+        if not patient_id:
+            return Response({'error': 'patient_id is required.'}, status=status.HTTP_400_BAD_REQUEST)
+        patient = Patient.objects.filter(pk=patient_id).first()
+        if not patient:
+            return Response({'error': 'Patient not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        has_cm_key = 'care_manager_id' in request.data
+        cm_id = request.data.get('care_manager_id')
+        care_manager = StaffMember.objects.filter(pk=cm_id).first() if cm_id else None
+
+        supervisor_id = request.data.get('supervisor_id')
+        supervisor = StaffMember.objects.filter(pk=supervisor_id).first() if supervisor_id else None
+
+        buddy_id = request.data.get('buddy_staff_id') or request.data.get('buddy_id')
+        buddy = StaffMember.objects.filter(pk=buddy_id).first() if buddy_id else None
+
+        driver_id = request.data.get('driver_id')
+        driver = StaffMember.objects.filter(pk=driver_id).first() if driver_id else None
+
+        try:
+            data = assign_patient_duties_bulk(
+                actor=request.user,
+                patient=patient,
+                staff_ids=request.data.get('staff_ids') or [],
+                shift_kind=request.data.get('shift_kind', 'morning'),
+                start_date=request.data.get('date') or request.data.get('start_date'),
+                period=request.data.get('period', '1_week'),
+                end_date=request.data.get('end_date') or request.data.get('repeat_until'),
+                repeat_days=request.data.get('repeat_days'),
+                start_time=request.data.get('start_time'),
+                end_time=request.data.get('end_time'),
+                care_manager=care_manager,
+                update_care_manager=has_cm_key,
+                supervisor=supervisor,
+                buddy_staff=buddy,
+                driver=driver,
+                driver_pickup_time=request.data.get('driver_pickup_time'),
+                transport_mode=request.data.get('transport_mode'),
+                transport_needed=request.data.get('transport_needed'),
+                transport_notes=request.data.get('transport_notes', ''),
+                notes=request.data.get('notes', ''),
+                is_published=bool(request.data.get('is_published', True)),
+            )
+        except PermissionDenied as e:
+            return Response({'detail': str(e)}, status=status.HTTP_403_FORBIDDEN)
+        except ValidationError as e:
+            detail = e.detail if isinstance(e.detail, dict) else {'error': str(e.detail[0] if isinstance(e.detail, list) else e.detail)}
+            return Response(detail, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(data, status=status.HTTP_200_OK)
+
+
+class StaffAvailabilityView(APIView):
+    """
+    GET /api/staff/roster/availability/?date_from=&date_to=&shift_kind=
+    Read-only availability check per active clinical staff using the shared overlap helper.
+    Returns patient initials only for conflicting duties.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        if not _can_schedule_duty(request.user):
+            return Response(
+                {'detail': 'You do not have permission to view staff availability.'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        from .duty_service import get_staff_availability
+        from rest_framework.exceptions import ValidationError
+
+        date_from = request.query_params.get('date_from')
+        date_to = request.query_params.get('date_to') or date_from
+        shift_kind = request.query_params.get('shift_kind', 'morning')
+        repeat_days_param = request.query_params.get('repeat_days')
+        repeat_days = [d.strip() for d in repeat_days_param.split(',') if d.strip()] if repeat_days_param else None
+
+        if not date_from:
+            return Response({'error': 'date_from query parameter is required.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+            data = get_staff_availability(
+                date_from=date_from,
+                date_to=date_to,
+                shift_kind=shift_kind,
+                repeat_days=repeat_days,
+            )
+        except (ValidationError, ValueError) as e:
+            detail = getattr(e, 'detail', None)
+            if isinstance(detail, dict):
+                return Response(detail, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(data, status=status.HTTP_200_OK)
 
 
 

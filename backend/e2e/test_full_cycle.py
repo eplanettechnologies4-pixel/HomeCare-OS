@@ -312,9 +312,14 @@ class FullCycleE2ETests(APITestCase):
                 r for r in onb_res2.json()['requirements']
                 if r['requirement_type']['gate'] == 'probation_to_active'
             ]
-            self.assertEqual(len(prob_reqs), 5, f'[{label_mode}][Step 2] Expected 5 probation reqs')
+            self.assertEqual(len(prob_reqs), 3, f'[{label_mode}][Step 2] Expected 3 probation assessment reqs')
+            fb_reqs = [
+                r for r in onb_res2.json()['requirements']
+                if r['requirement_type']['gate'] == 'active_ongoing'
+            ]
+            self.assertEqual(len(fb_reqs), 2, f'[{label_mode}][Step 2] Expected 2 active_ongoing feedback reqs')
 
-            for req in prob_reqs:
+            for req in prob_reqs + fb_reqs:
                 rt = req['requirement_type']
                 code = rt['code']
                 req_id = req['id']
@@ -394,14 +399,30 @@ class FullCycleE2ETests(APITestCase):
             family_username = f'fam_tariq_{label_mode.lower()}'
             res_fam_user = admin_client.post(f'/api/patients/{patient_id}/create_portal_user/', {
                 'username': family_username,
-                'password': 'FamilyPass123!',
             }, format='json')
             self.assertEqual(
                 res_fam_user.status_code, 201,
                 f'[{label_mode}][Step 3] Family portal user create failed: {res_fam_user.data}'
             )
-            family_client, fam_login = self._login(family_username, 'FamilyPass123!')
+            fam_created = res_fam_user.json()
+            generated_fam_pw = fam_created['password']
+            self.assertTrue(fam_created.get('must_change_password'), f'[{label_mode}][Step 3] Expected must_change_password=True')
+
+            family_client, fam_login = self._login(family_username, generated_fam_pw)
             self.assertEqual(fam_login.status_code, 200, f'[{label_mode}][Step 3] Family login failed')
+            self.assertTrue(
+                fam_login.json().get('user', {}).get('must_change_password'),
+                f'[{label_mode}][Step 3] Login payload should report must_change_password=True'
+            )
+
+            import secrets as _secrets
+            rotated_fam_pw = f"Fam!{_secrets.token_urlsafe(10)}9"
+            chg_res = family_client.post('/api/auth/change-password/', {
+                'current_password': generated_fam_pw,
+                'new_password': rotated_fam_pw,
+            }, format='json')
+            self.assertEqual(chg_res.status_code, 200, f'[{label_mode}][Step 3] Family change-password failed: {chg_res.data}')
+            self.assertFalse(chg_res.json().get('must_change_password'))
 
             # Nurse still cannot see the new patient
             rn_pts_before = nurse_client.get('/api/staff-portal/patients/')

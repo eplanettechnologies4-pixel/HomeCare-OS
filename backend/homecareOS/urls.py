@@ -16,11 +16,13 @@ from reports.views import ReportsOverviewView
 # Extended auth views (me, forgot-password, verify-otp, reset-password, custom login)
 from homecareOS.auth_views import (
     CustomTokenObtainPairView,
+    CustomTokenRefreshView,
     MeView,
     ForgotPasswordView,
     VerifyOTPView,
     ResetPasswordView,
     StaffActivateView,
+    ChangePasswordView,
 )
 from homecareOS.location_resolver import ResolveLocationLinkView
 from lms.views import CertificateVerifyView
@@ -39,11 +41,12 @@ urlpatterns = [
     # ── Auth ──────────────────────────────────────────────────────────────────
     # simplejwt login with username/email & rich user payload
     path('api/auth/login/',   CustomTokenObtainPairView.as_view(), name='token_obtain_pair'),
-    path('api/auth/refresh/', TokenRefreshView.as_view(),          name='token_refresh'),
+    path('api/auth/refresh/', CustomTokenRefreshView.as_view(),    name='token_refresh'),
     # Mobile: who-am-I + platform_allowed gate
     path('api/auth/me/',      MeView.as_view(),              name='auth-me'),
-    # Staff First-Time Account Activation
+    # Staff First-Time Account Activation & Authenticated Password Change
     path('api/auth/activate-staff/', StaffActivateView.as_view(),   name='auth-activate-staff'),
+    path('api/auth/change-password/', ChangePasswordView.as_view(), name='auth-change-password'),
     # Forgot-password OTP flow (3 steps)
     path('api/auth/forgot-password/', ForgotPasswordView.as_view(), name='auth-forgot-password'),
     path('api/auth/verify-otp/',      VerifyOTPView.as_view(),      name='auth-verify-otp'),

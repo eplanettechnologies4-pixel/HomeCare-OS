@@ -331,13 +331,33 @@ class PharmacyDailyReportPagination(PageNumberPagination):
     max_page_size = 200
 
 
+def _dec_or_none(val):
+    return str(val) if val is not None else None
+
+
 def _snapshot_report(report):
+    cash_counted = report.cash_counted
     return {
         'pharmacy_id': report.pharmacy_id,
         'pharmacy_name': report.pharmacy.name if report.pharmacy_id else '',
+        'pharmacy_location': (report.pharmacy.location or '') if report.pharmacy_id else '',
         'report_date': report.report_date.isoformat(),
+        'closing_time': report.closing_time.strftime('%H:%M:%S') if report.closing_time else None,
+        'first_invoice': report.first_invoice or '',
+        'last_invoice': report.last_invoice or '',
         'daily_sales': str(report.daily_sales),
+        'total_profit': _dec_or_none(report.total_profit),
+        'home_deliveries': report.home_deliveries,
+        'fuel_used': _dec_or_none(report.fuel_used),
         'daily_expense': str(report.daily_expense),
+        'purchase': _dec_or_none(report.purchase),
+        'credit_sales': _dec_or_none(report.credit_sales),
+        'pending_cash': _dec_or_none(report.pending_cash),
+        'cash_in_counter': _dec_or_none(report.cash_in_counter),
+        'cash_in_account': _dec_or_none(report.cash_in_account),
+        'cash_counted': _dec_or_none(cash_counted),
+        'closing_person_name': report.closing_person_name or '',
+        'closing_person_initials': report.closing_person_initials or '',
         'net': str(report.daily_sales - report.daily_expense),
         'notes': report.notes,
     }

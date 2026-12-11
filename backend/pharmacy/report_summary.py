@@ -6,6 +6,13 @@ GET /api/pharmacy/report-summary/?group=day|week|month|all&from=YYYY-MM-DD&to=YY
 - Uses Asia/Karachi calendar dates.
 - Weeks run Monday (weekday=0) through Sunday (weekday=6).
 - Uses exact Decimal arithmetic serialized as 2-decimal strings (no floats).
+- Flow metrics (sales, expense, net, total_profit, home_deliveries, fuel_used,
+  purchase, credit_sales) are SUMMED per pharmacy and combined within each bucket.
+- End-of-day balance snapshots (pending_cash, cash_in_counter, cash_in_account,
+  and cash_counted = counter + account) are NEVER summed across days: inside
+  each bucket (and overall range), each pharmacy carries the value and date
+  (`latest_balance_date`) of its LATEST submitted report inside that bucket;
+  the `combined` object sums at most one latest balance per pharmacy.
 - Unsubmitted days are represented as submitted=False with null amounts (never 0.00),
   and averages divide strictly by submitted report days.
 - Permissions: admin, super_admin, accountant -> 200; pharmacy & all other roles -> 403; anon -> 401.
@@ -34,6 +41,30 @@ MAX_DAILY_RANGE_DAYS = 366
 
 def _fmt_dec(val):
     return f"{Decimal(val).quantize(Decimal('0.01')):.2f}"
+
+
+def _fmt_dec_or_none(val):
+    if val is None:
+        return None
+    return _fmt_dec(val)
+
+
+def _add_opt_dec(acc, val):
+    if val is None:
+        return acc
+    return (acc if acc is not None else Decimal('0.00')) + Decimal(val)
+
+
+def _add_opt_int(acc, val):
+    if val is None:
+        return acc
+    return (acc if acc is not None else 0) + int(val)
+
+
+def _sum_opt_pair(a, b):
+    if a is None and b is None:
+        return None
+    return (Decimal(a) if a is not None else Decimal('0.00')) + (Decimal(b) if b is not None else Decimal('0.00'))
 
 
 def _avg_dec(total, count):
@@ -100,7 +131,7 @@ class PharmacyReportSummaryView(APIView):
         pharmacies_qs = Pharmacy.objects.filter(is_active=True).order_by('id')
         if pharmacy_id is not None:
             pharmacies_qs = pharmacies_qs.filter(pk=pharmacy_id)
-        pharmacies = list(pharmacies_qs.values('id', 'name'))
+        pharmacies = list(pharmacies_qs.values('id', 'name', 'location'))
         if pharmacy_id is not None and not pharmacies:
             return Response(
                 {'detail': f'Active pharmacy with ID {pharmacy_id} was not found.'},
@@ -187,14 +218,20 @@ class PharmacyReportSummaryView(APIView):
         )
 
         # Single grouped SQL aggregate query per mode (no N+1 loops)
+        flow_annotations = {
+            'sales': Coalesce(Sum('daily_sales'), Decimal('0.00')),
+            'expense': Coalesce(Sum('daily_expense'), Decimal('0.00')),
+            'total_profit': Sum('total_profit'),
+            'home_deliveries': Sum('home_deliveries'),
+            'fuel_used': Sum('fuel_used'),
+            'purchase': Sum('purchase'),
+            'credit_sales': Sum('credit_sales'),
+            'days_submitted': Count('id'),
+        }
         if group == 'day':
             agg_rows = list(
                 base_qs.values('report_date', 'pharmacy_id')
-                .annotate(
-                    sales=Coalesce(Sum('daily_sales'), Decimal('0.00')),
-                    expense=Coalesce(Sum('daily_expense'), Decimal('0.00')),
-                    days_submitted=Count('id'),
-                )
+                .annotate(**flow_annotations)
                 .order_by('-report_date', 'pharmacy_id')
             )
             key_fn = lambda row: _to_date(row['report_date'])
@@ -202,11 +239,7 @@ class PharmacyReportSummaryView(APIView):
             agg_rows = list(
                 base_qs.annotate(bucket_start=TruncWeek('report_date'))
                 .values('bucket_start', 'pharmacy_id')
-                .annotate(
-                    sales=Coalesce(Sum('daily_sales'), Decimal('0.00')),
-                    expense=Coalesce(Sum('daily_expense'), Decimal('0.00')),
-                    days_submitted=Count('id'),
-                )
+                .annotate(**flow_annotations)
                 .order_by('-bucket_start', 'pharmacy_id')
             )
             key_fn = lambda row: _to_date(row['bucket_start'])
@@ -214,23 +247,54 @@ class PharmacyReportSummaryView(APIView):
             agg_rows = list(
                 base_qs.annotate(bucket_start=TruncMonth('report_date'))
                 .values('bucket_start', 'pharmacy_id')
-                .annotate(
-                    sales=Coalesce(Sum('daily_sales'), Decimal('0.00')),
-                    expense=Coalesce(Sum('daily_expense'), Decimal('0.00')),
-                    days_submitted=Count('id'),
-                )
+                .annotate(**flow_annotations)
                 .order_by('-bucket_start', 'pharmacy_id')
             )
             key_fn = lambda row: _to_date(row['bucket_start'])
         else:
             agg_rows = list(
-                base_qs.values('pharmacy_id').annotate(
-                    sales=Coalesce(Sum('daily_sales'), Decimal('0.00')),
-                    expense=Coalesce(Sum('daily_expense'), Decimal('0.00')),
-                    days_submitted=Count('id'),
-                )
+                base_qs.values('pharmacy_id').annotate(**flow_annotations)
             )
             key_fn = lambda row: 'all'
+
+        # Single ordered query for end-of-day balance snapshots (pending_cash, cash_in_counter,
+        # cash_in_account). Ordered newest first so the first seen row per (bucket, pharmacy) and
+        # per (range, pharmacy) IS the latest report inside that bucket/range — never summed across days.
+        balance_rows = list(
+            base_qs.order_by('-report_date', '-id').values(
+                'pharmacy_id',
+                'report_date',
+                'pending_cash',
+                'cash_in_counter',
+                'cash_in_account',
+            )
+        )
+        latest_bal_by_bucket = {}
+        latest_bal_by_pharmacy = {}
+
+        for brow in balance_rows:
+            pid = brow['pharmacy_id']
+            r_date = _to_date(brow['report_date'])
+            if group == 'day':
+                b_key = r_date
+            elif group == 'week':
+                b_key = r_date - datetime.timedelta(days=r_date.weekday())
+            elif group == 'month':
+                b_key = r_date.replace(day=1)
+            else:
+                b_key = 'all'
+
+            snap = {
+                'report_date': r_date.isoformat(),
+                'pending_cash': brow['pending_cash'],
+                'cash_in_counter': brow['cash_in_counter'],
+                'cash_in_account': brow['cash_in_account'],
+                'cash_counted': _sum_opt_pair(brow['cash_in_counter'], brow['cash_in_account']),
+            }
+            if (b_key, pid) not in latest_bal_by_bucket:
+                latest_bal_by_bucket[(b_key, pid)] = snap
+            if pid not in latest_bal_by_pharmacy:
+                latest_bal_by_pharmacy[pid] = snap
 
         grouped = {}
         for row in agg_rows:
@@ -238,6 +302,11 @@ class PharmacyReportSummaryView(APIView):
             grouped.setdefault(b_key, {})[row['pharmacy_id']] = {
                 'sales': Decimal(row['sales']),
                 'expense': Decimal(row['expense']),
+                'total_profit': Decimal(row['total_profit']) if row['total_profit'] is not None else None,
+                'home_deliveries': int(row['home_deliveries']) if row['home_deliveries'] is not None else None,
+                'fuel_used': Decimal(row['fuel_used']) if row['fuel_used'] is not None else None,
+                'purchase': Decimal(row['purchase']) if row['purchase'] is not None else None,
+                'credit_sales': Decimal(row['credit_sales']) if row['credit_sales'] is not None else None,
                 'days_submitted': int(row['days_submitted'] or 0),
             }
 
@@ -245,7 +314,16 @@ class PharmacyReportSummaryView(APIView):
 
         # Accumulate exact range totals across submitted days only
         range_ph_totals = {
-            p['id']: {'sales': Decimal('0.00'), 'expense': Decimal('0.00'), 'days_submitted': 0}
+            p['id']: {
+                'sales': Decimal('0.00'),
+                'expense': Decimal('0.00'),
+                'total_profit': None,
+                'home_deliveries': None,
+                'fuel_used': None,
+                'purchase': None,
+                'credit_sales': None,
+                'days_submitted': 0,
+            }
             for p in pharmacies
         }
         buckets = []
@@ -282,13 +360,36 @@ class PharmacyReportSummaryView(APIView):
             by_pharmacy = {}
             comb_sales = Decimal('0.00')
             comb_expense = Decimal('0.00')
+            comb_profit = None
+            comb_deliveries = None
+            comb_fuel = None
+            comb_purchase = None
+            comb_credit = None
+            comb_pending_cash = None
+            comb_cash_counter = None
+            comb_cash_account = None
+            comb_cash_counted = None
+            comb_bal_dates = {}
             reports_submitted = 0
             max_days_submitted_in_bucket = 0
 
             for ph in pharmacies:
                 pid = ph['id']
                 entry = ph_map.get(pid)
+                bal = latest_bal_by_bucket.get((b_key, pid))
                 if entry is None:
+                    empty_closing = {
+                        'total_profit': None,
+                        'home_deliveries': None,
+                        'fuel_used': None,
+                        'purchase': None,
+                        'credit_sales': None,
+                        'pending_cash': None,
+                        'cash_in_counter': None,
+                        'cash_in_account': None,
+                        'cash_counted': None,
+                        'latest_balance_date': None,
+                    }
                     if group == 'day':
                         ph_row = {
                             'pharmacy_id': pid,
@@ -297,6 +398,7 @@ class PharmacyReportSummaryView(APIView):
                             'sales': None,
                             'expense': None,
                             'net': None,
+                            **empty_closing,
                             'days_submitted': 0,
                             'days_expected': 1,
                         }
@@ -308,6 +410,7 @@ class PharmacyReportSummaryView(APIView):
                             'sales': '0.00',
                             'expense': '0.00',
                             'net': '0.00',
+                            **empty_closing,
                             'days_submitted': 0,
                             'days_expected': days_expected,
                         }
@@ -318,13 +421,31 @@ class PharmacyReportSummaryView(APIView):
                     d_sub = entry['days_submitted']
                     comb_sales += s_dec
                     comb_expense += e_dec
+                    comb_profit = _add_opt_dec(comb_profit, entry['total_profit'])
+                    comb_deliveries = _add_opt_int(comb_deliveries, entry['home_deliveries'])
+                    comb_fuel = _add_opt_dec(comb_fuel, entry['fuel_used'])
+                    comb_purchase = _add_opt_dec(comb_purchase, entry['purchase'])
+                    comb_credit = _add_opt_dec(comb_credit, entry['credit_sales'])
                     reports_submitted += d_sub
                     if d_sub > max_days_submitted_in_bucket:
                         max_days_submitted_in_bucket = d_sub
 
-                    range_ph_totals[pid]['sales'] += s_dec
-                    range_ph_totals[pid]['expense'] += e_dec
-                    range_ph_totals[pid]['days_submitted'] += d_sub
+                    rt = range_ph_totals[pid]
+                    rt['sales'] += s_dec
+                    rt['expense'] += e_dec
+                    rt['total_profit'] = _add_opt_dec(rt['total_profit'], entry['total_profit'])
+                    rt['home_deliveries'] = _add_opt_int(rt['home_deliveries'], entry['home_deliveries'])
+                    rt['fuel_used'] = _add_opt_dec(rt['fuel_used'], entry['fuel_used'])
+                    rt['purchase'] = _add_opt_dec(rt['purchase'], entry['purchase'])
+                    rt['credit_sales'] = _add_opt_dec(rt['credit_sales'], entry['credit_sales'])
+                    rt['days_submitted'] += d_sub
+
+                    if bal is not None:
+                        comb_pending_cash = _add_opt_dec(comb_pending_cash, bal['pending_cash'])
+                        comb_cash_counter = _add_opt_dec(comb_cash_counter, bal['cash_in_counter'])
+                        comb_cash_account = _add_opt_dec(comb_cash_account, bal['cash_in_account'])
+                        comb_cash_counted = _add_opt_dec(comb_cash_counted, bal['cash_counted'])
+                        comb_bal_dates[str(pid)] = bal['report_date']
 
                     ph_row = {
                         'pharmacy_id': pid,
@@ -333,12 +454,23 @@ class PharmacyReportSummaryView(APIView):
                         'sales': _fmt_dec(s_dec),
                         'expense': _fmt_dec(e_dec),
                         'net': _fmt_dec(n_dec),
+                        'total_profit': _fmt_dec_or_none(entry['total_profit']),
+                        'home_deliveries': entry['home_deliveries'],
+                        'fuel_used': _fmt_dec_or_none(entry['fuel_used']),
+                        'purchase': _fmt_dec_or_none(entry['purchase']),
+                        'credit_sales': _fmt_dec_or_none(entry['credit_sales']),
+                        'pending_cash': _fmt_dec_or_none(bal['pending_cash']) if bal else None,
+                        'cash_in_counter': _fmt_dec_or_none(bal['cash_in_counter']) if bal else None,
+                        'cash_in_account': _fmt_dec_or_none(bal['cash_in_account']) if bal else None,
+                        'cash_counted': _fmt_dec_or_none(bal['cash_counted']) if bal else None,
+                        'latest_balance_date': bal['report_date'] if bal else None,
                         'days_submitted': d_sub,
                         'days_expected': days_expected,
                     }
                 per_pharmacy.append(ph_row)
                 by_pharmacy[str(pid)] = ph_row
 
+            comb_latest_bal_date = max(comb_bal_dates.values()) if comb_bal_dates else None
             buckets.append({
                 'period': period_key,
                 'label': label,
@@ -354,6 +486,17 @@ class PharmacyReportSummaryView(APIView):
                     'sales': _fmt_dec(comb_sales),
                     'expense': _fmt_dec(comb_expense),
                     'net': _fmt_dec(comb_sales - comb_expense),
+                    'total_profit': _fmt_dec_or_none(comb_profit),
+                    'home_deliveries': comb_deliveries,
+                    'fuel_used': _fmt_dec_or_none(comb_fuel),
+                    'purchase': _fmt_dec_or_none(comb_purchase),
+                    'credit_sales': _fmt_dec_or_none(comb_credit),
+                    'pending_cash': _fmt_dec_or_none(comb_pending_cash),
+                    'cash_in_counter': _fmt_dec_or_none(comb_cash_counter),
+                    'cash_in_account': _fmt_dec_or_none(comb_cash_account),
+                    'cash_counted': _fmt_dec_or_none(comb_cash_counted),
+                    'latest_balance_date': comb_latest_bal_date,
+                    'balance_dates': comb_bal_dates,
                     'reports_submitted': reports_submitted,
                     'reports_expected': days_expected * len(pharmacies),
                 },
@@ -361,18 +504,40 @@ class PharmacyReportSummaryView(APIView):
 
         total_comb_sales = Decimal('0.00')
         total_comb_expense = Decimal('0.00')
+        total_comb_profit = None
+        total_comb_deliveries = None
+        total_comb_fuel = None
+        total_comb_purchase = None
+        total_comb_credit = None
+        total_comb_pending_cash = None
+        total_comb_cash_counter = None
+        total_comb_cash_account = None
+        total_comb_cash_counted = None
+        total_comb_bal_dates = {}
         total_reports_submitted = 0
         totals_per_pharmacy = []
 
         for ph in pharmacies:
             pid = ph['id']
             t = range_ph_totals[pid]
+            bal = latest_bal_by_pharmacy.get(pid)
             s_dec = t['sales']
             e_dec = t['expense']
             n_dec = s_dec - e_dec
             d_sub = t['days_submitted']
             total_comb_sales += s_dec
             total_comb_expense += e_dec
+            total_comb_profit = _add_opt_dec(total_comb_profit, t['total_profit'])
+            total_comb_deliveries = _add_opt_int(total_comb_deliveries, t['home_deliveries'])
+            total_comb_fuel = _add_opt_dec(total_comb_fuel, t['fuel_used'])
+            total_comb_purchase = _add_opt_dec(total_comb_purchase, t['purchase'])
+            total_comb_credit = _add_opt_dec(total_comb_credit, t['credit_sales'])
+            if bal is not None:
+                total_comb_pending_cash = _add_opt_dec(total_comb_pending_cash, bal['pending_cash'])
+                total_comb_cash_counter = _add_opt_dec(total_comb_cash_counter, bal['cash_in_counter'])
+                total_comb_cash_account = _add_opt_dec(total_comb_cash_account, bal['cash_in_account'])
+                total_comb_cash_counted = _add_opt_dec(total_comb_cash_counted, bal['cash_counted'])
+                total_comb_bal_dates[str(pid)] = bal['report_date']
             total_reports_submitted += d_sub
             totals_per_pharmacy.append({
                 'pharmacy_id': pid,
@@ -380,6 +545,16 @@ class PharmacyReportSummaryView(APIView):
                 'sales': _fmt_dec(s_dec),
                 'expense': _fmt_dec(e_dec),
                 'net': _fmt_dec(n_dec),
+                'total_profit': _fmt_dec_or_none(t['total_profit']),
+                'home_deliveries': t['home_deliveries'],
+                'fuel_used': _fmt_dec_or_none(t['fuel_used']),
+                'purchase': _fmt_dec_or_none(t['purchase']),
+                'credit_sales': _fmt_dec_or_none(t['credit_sales']),
+                'pending_cash': _fmt_dec_or_none(bal['pending_cash']) if bal else None,
+                'cash_in_counter': _fmt_dec_or_none(bal['cash_in_counter']) if bal else None,
+                'cash_in_account': _fmt_dec_or_none(bal['cash_in_account']) if bal else None,
+                'cash_counted': _fmt_dec_or_none(bal['cash_counted']) if bal else None,
+                'latest_balance_date': bal['report_date'] if bal else None,
                 'days_submitted': d_sub,
                 'days_expected': range_days,
                 'avg_daily_sales': _avg_dec(s_dec, d_sub),
@@ -388,6 +563,7 @@ class PharmacyReportSummaryView(APIView):
             })
 
         total_comb_net = total_comb_sales - total_comb_expense
+        total_latest_bal_date = max(total_comb_bal_dates.values()) if total_comb_bal_dates else None
         return {
             'available': True,
             'timezone': getattr(settings, 'OFFICE_TIMEZONE', 'Asia/Karachi'),
@@ -396,7 +572,10 @@ class PharmacyReportSummaryView(APIView):
             'from': from_date.isoformat(),
             'to': to_date.isoformat(),
             'days_expected': range_days,
-            'pharmacies': [{'id': p['id'], 'name': p['name']} for p in pharmacies],
+            'pharmacies': [
+                {'id': p['id'], 'name': p['name'], 'location': p.get('location') or ''}
+                for p in pharmacies
+            ],
             'buckets': buckets,
             'totals': {
                 'per_pharmacy': totals_per_pharmacy,
@@ -404,6 +583,17 @@ class PharmacyReportSummaryView(APIView):
                     'sales': _fmt_dec(total_comb_sales),
                     'expense': _fmt_dec(total_comb_expense),
                     'net': _fmt_dec(total_comb_net),
+                    'total_profit': _fmt_dec_or_none(total_comb_profit),
+                    'home_deliveries': total_comb_deliveries,
+                    'fuel_used': _fmt_dec_or_none(total_comb_fuel),
+                    'purchase': _fmt_dec_or_none(total_comb_purchase),
+                    'credit_sales': _fmt_dec_or_none(total_comb_credit),
+                    'pending_cash': _fmt_dec_or_none(total_comb_pending_cash),
+                    'cash_in_counter': _fmt_dec_or_none(total_comb_cash_counter),
+                    'cash_in_account': _fmt_dec_or_none(total_comb_cash_account),
+                    'cash_counted': _fmt_dec_or_none(total_comb_cash_counted),
+                    'latest_balance_date': total_latest_bal_date,
+                    'balance_dates': total_comb_bal_dates,
                     'reports_submitted': total_reports_submitted,
                     'reports_expected': range_days * len(pharmacies),
                     'avg_report_sales': _avg_dec(total_comb_sales, total_reports_submitted),

@@ -277,11 +277,15 @@ def _handle_prescription_action(request, patient_pk, prescription_pk, action):
 
 class PatientViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, CanDeletePatient, IsPatientOrFamilyOwner]
-    queryset = Patient.objects.select_related('assigned_care_manager').all().order_by('-created_at')
+    queryset = Patient.objects.select_related(
+        'assigned_care_manager', 'default_supervisor', 'default_driver', 'portal_user'
+    ).all().order_by('-created_at')
     search_fields = ['first_name', 'last_name', 'mr_number']
 
     def get_queryset(self):
-        qs = Patient.objects.select_related('assigned_care_manager').all().order_by('-created_at')
+        qs = Patient.objects.select_related(
+            'assigned_care_manager', 'default_supervisor', 'default_driver', 'portal_user'
+        ).all().order_by('-created_at')
         user = self.request.user
         staff = getattr(user, 'staffmember', None)
         if staff and getattr(staff, 'lifecycle_stage', None) == 'trainee':
@@ -1354,7 +1358,6 @@ class PatientViewSet(viewsets.ModelViewSet):
             )
 
         username = (request.data.get('username') or '').strip()
-        password = (request.data.get('password') or '').strip()
 
         if not username:
             import re
@@ -1366,15 +1369,20 @@ class PatientViewSet(viewsets.ModelViewSet):
                 username = f"{base}{suffix}"
                 suffix += 1
 
-        if not password:
-            alphabet = string.ascii_letters + string.digits + "@#!"
-            password = ''.join(secrets.choice(alphabet) for _ in range(12))
-
-        if len(password) < 8:
-            return Response(
-                {'error': 'password must be at least 8 characters.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        # Always generate a cryptographically strong password server-side via secrets.
+        # Returned once in the response; never logged.
+        rng = secrets.SystemRandom()
+        pw_chars = [
+            secrets.choice(string.ascii_uppercase),
+            secrets.choice(string.ascii_lowercase),
+            secrets.choice(string.digits),
+            secrets.choice('@#!'),
+        ] + [
+            secrets.choice(string.ascii_letters + string.digits + '@#!')
+            for _ in range(10)
+        ]
+        rng.shuffle(pw_chars)
+        password = ''.join(pw_chars)
 
         if User.objects.filter(username__iexact=username).exists():
             return Response(
@@ -1394,6 +1402,7 @@ class PatientViewSet(viewsets.ModelViewSet):
                 user=user,
                 role=UserRole.PATIENT_FAMILY,
                 status='active',
+                must_change_password=True,
             )
             patient.portal_user = user
             patient.save(update_fields=['portal_user'])
@@ -1403,6 +1412,7 @@ class PatientViewSet(viewsets.ModelViewSet):
                 'detail': 'Portal account created successfully.',
                 'username': username,
                 'password': password,
+                'must_change_password': True,
                 'patient_id': patient.id,
                 'user_id': user.id,
             },
@@ -1429,12 +1439,17 @@ class PatientViewSet(viewsets.ModelViewSet):
 
         patient.portal_user.set_password(new_password)
         patient.portal_user.save(update_fields=['password'])
+        profile = getattr(patient.portal_user, 'profile', None)
+        if profile is not None:
+            profile.must_change_password = True
+            profile.save(update_fields=['must_change_password'])
 
         return Response(
             {
                 'detail': 'Password reset successfully.',
                 'username': patient.portal_user.username,
                 'new_password': new_password,
+                'must_change_password': True,
                 'patient_id': patient.id,
             },
             status=status.HTTP_200_OK,

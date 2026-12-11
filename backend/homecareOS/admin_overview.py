@@ -181,18 +181,23 @@ def _box_short_term_and_visits(bounds):
 def _box_pharmacy(bounds):
     try:
         pharmacies = list(
-            Pharmacy.objects.filter(is_active=True).order_by('id').values('id', 'name')
+            Pharmacy.objects.filter(is_active=True).order_by('id').values('id', 'name', 'location')
         )
         reports_today = {
             r['pharmacy_id']: r
             for r in PharmacyDailyReport.objects.filter(
                 report_date=bounds['today_pk'],
                 pharmacy__is_active=True,
-            ).values('id', 'pharmacy_id', 'daily_sales', 'daily_expense', 'notes', 'updated_at')
+            ).values(
+                'id', 'pharmacy_id', 'daily_sales', 'daily_expense',
+                'total_profit', 'notes', 'updated_at',
+            )
         }
 
         combined_sales = Decimal('0.00')
         combined_expense = Decimal('0.00')
+        combined_profit = Decimal('0.00')
+        has_any_profit = False
         entered_count = 0
         branches = []
 
@@ -204,14 +209,24 @@ def _box_pharmacy(bounds):
                 expense = Decimal(rep['daily_expense'])
                 combined_sales += sales
                 combined_expense += expense
+                raw_profit = rep.get('total_profit')
+                if raw_profit is not None:
+                    has_any_profit = True
+                    profit_val = Decimal(raw_profit)
+                    combined_profit += profit_val
+                    profit_out = float(profit_val)
+                else:
+                    profit_out = None
                 branches.append({
                     'pharmacy_id': ph['id'],
                     'pharmacy_name': ph['name'],
+                    'pharmacy_location': ph.get('location') or '',
                     'has_report_today': True,
                     'report_id': rep['id'],
                     'report_date': bounds['today_pk'].isoformat(),
                     'daily_sales': float(sales),
                     'daily_expense': float(expense),
+                    'total_profit': profit_out,
                     'net': float(sales - expense),
                     'notes': rep['notes'] or '',
                     'updated_at': rep['updated_at'].isoformat() if rep['updated_at'] else None,
@@ -220,11 +235,13 @@ def _box_pharmacy(bounds):
                 branches.append({
                     'pharmacy_id': ph['id'],
                     'pharmacy_name': ph['name'],
+                    'pharmacy_location': ph.get('location') or '',
                     'has_report_today': False,
                     'report_id': None,
                     'report_date': bounds['today_pk'].isoformat(),
                     'daily_sales': None,
                     'daily_expense': None,
+                    'total_profit': None,
                     'net': None,
                     'notes': '',
                     'updated_at': None,
@@ -238,6 +255,7 @@ def _box_pharmacy(bounds):
             'combined_sales': float(combined_sales),
             'combined_expense': float(combined_expense),
             'combined_net': float(combined_sales - combined_expense),
+            'combined_profit': float(combined_profit) if has_any_profit else None,
             'branches': branches,
         }
     except Exception as exc:

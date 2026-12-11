@@ -111,7 +111,8 @@ def test_requirement_seed_matches_specification():
     assert [t.code for t in trainee_items] == expected_trainee_codes
 
     guardian_id = StaffRequirementType.objects.get(code='guardian_id')
-    assert guardian_id.required_count == 2
+    assert guardian_id.required_count == 1
+    assert guardian_id.max_count == 2
 
     police_verification = StaffRequirementType.objects.get(code='police_verification')
     assert police_verification.requires_expiry is True
@@ -120,16 +121,16 @@ def test_requirement_seed_matches_specification():
     assert blood_tests.requires_expiry is True
 
     probation_items = [t for t in types if t.gate == 'probation_to_active']
-    assert len(probation_items) == 5  # 3 assessments + 2 feedbacks
+    assert len(probation_items) == 3  # 3 assessments only (feedback moved to active_ongoing)
 
     assessment_items = [t for t in probation_items if t.kind == 'assessment']
     assert len(assessment_items) == 3
     assert [t.code for t in assessment_items] == ['training_completion', 'exam_clearance', 'competency_check']
 
     competency = StaffRequirementType.objects.get(code='competency_check')
-    assert competency.label == 'Competency check'
+    assert competency.label == 'Confidence check'
 
-    feedback_items = [t for t in probation_items if t.kind == 'feedback']
+    feedback_items = [t for t in types if t.gate == 'active_ongoing' and t.kind == 'feedback']
     assert len(feedback_items) == 2
     assert [t.code for t in feedback_items] == ['feedback_management', 'feedback_family']
 

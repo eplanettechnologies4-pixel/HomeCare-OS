@@ -87,11 +87,18 @@ class PatientListSerializer(serializers.ModelSerializer):
     full_name = serializers.ReadOnlyField()
     age = serializers.ReadOnlyField()
     care_manager_name = serializers.CharField(source='assigned_care_manager.full_name', read_only=True)
+    care_manager_phone = serializers.SerializerMethodField()
     gender_display = serializers.CharField(source='get_gender_display', read_only=True)
     has_portal_account = serializers.SerializerMethodField()
     portal_username = serializers.SerializerMethodField()
     source_display = serializers.CharField(source='get_source_display', read_only=True)
     care_type_display = serializers.CharField(source='get_care_type_display', read_only=True)
+    default_supervisor_name = serializers.CharField(source='default_supervisor.full_name', read_only=True)
+    supervisor_phone = serializers.SerializerMethodField()
+    default_driver_name = serializers.CharField(source='default_driver.full_name', read_only=True)
+    driver_phone = serializers.SerializerMethodField()
+    default_transport_mode_display = serializers.CharField(source='get_default_transport_mode_display', read_only=True)
+    required_shift_display = serializers.CharField(source='get_required_shift_display', read_only=True)
     photo = serializers.SerializerMethodField()
     is_file_locked = serializers.SerializerMethodField()
     has_earlier_clinical_records = serializers.SerializerMethodField()
@@ -100,15 +107,32 @@ class PatientListSerializer(serializers.ModelSerializer):
         model = Patient
         fields = [
             'id', 'mr_number', 'patient_code', 'full_name', 'first_name', 'last_name',
-            'age', 'date_of_birth', 'gender', 'gender_display',
-            'primary_diagnosis', 'assigned_care_manager', 'care_manager_name', 'phone', 'photo',
-            'address', 'latitude', 'longitude', 'is_active',
+            'age', 'date_of_birth', 'gender', 'gender_display', 'national_id', 'email',
+            'primary_diagnosis', 'assigned_care_manager', 'care_manager_name', 'care_manager_phone', 'phone', 'photo',
+            'emergency_contact_name', 'emergency_contact_phone', 'emergency_contact_relation',
+            'address', 'area_city', 'latitude', 'longitude', 'is_active',
             'care_type', 'care_type_display',
+            'admission_date', 'expected_end_date',
+            'referring_doctor', 'referring_doctor_details',
+            'nurses_needed', 'required_shift', 'required_shift_display', 'services_needed',
+            'special_instructions', 'staff_gender_preference',
+            'default_supervisor', 'default_supervisor_name', 'supervisor_phone',
+            'default_driver', 'default_driver_name', 'driver_phone',
+            'default_transport_mode', 'default_transport_mode_display',
             'has_earlier_clinical_records',
             'source', 'source_display',
             'has_portal_account', 'portal_username',
             'is_file_locked',
         ]
+
+    def get_care_manager_phone(self, obj):
+        return obj.assigned_care_manager.phone if obj.assigned_care_manager_id else None
+
+    def get_supervisor_phone(self, obj):
+        return obj.default_supervisor.phone if obj.default_supervisor_id else None
+
+    def get_driver_phone(self, obj):
+        return obj.default_driver.phone if obj.default_driver_id else None
 
     def get_has_earlier_clinical_records(self, obj):
         crmap = self.context.get('clinical_records_map')
@@ -133,6 +157,15 @@ class PatientListSerializer(serializers.ModelSerializer):
 
     def get_has_portal_account(self, obj):
         return obj.portal_user_id is not None
+
+    def get_care_manager_phone(self, obj):
+        return obj.assigned_care_manager.phone if obj.assigned_care_manager_id else None
+
+    def get_supervisor_phone(self, obj):
+        return obj.default_supervisor.phone if obj.default_supervisor_id else None
+
+    def get_driver_phone(self, obj):
+        return obj.default_driver.phone if obj.default_driver_id else None
 
     def get_portal_username(self, obj):
         return obj.portal_user.username if obj.portal_user_id else None
@@ -204,6 +237,13 @@ class PatientDetailSerializer(serializers.ModelSerializer):
     source_display = serializers.CharField(source='get_source_display', read_only=True)
     care_type_display = serializers.CharField(source='get_care_type_display', read_only=True)
     care_manager_name = serializers.CharField(source='assigned_care_manager.full_name', read_only=True)
+    care_manager_phone = serializers.SerializerMethodField()
+    default_supervisor_name = serializers.CharField(source='default_supervisor.full_name', read_only=True)
+    supervisor_phone = serializers.SerializerMethodField()
+    default_driver_name = serializers.CharField(source='default_driver.full_name', read_only=True)
+    driver_phone = serializers.SerializerMethodField()
+    default_transport_mode_display = serializers.CharField(source='get_default_transport_mode_display', read_only=True)
+    required_shift_display = serializers.CharField(source='get_required_shift_display', read_only=True)
     active_prescriptions = serializers.SerializerMethodField()
     recent_vitals = serializers.SerializerMethodField()
     has_portal_account = serializers.SerializerMethodField()
@@ -265,6 +305,15 @@ class PatientDetailSerializer(serializers.ModelSerializer):
 
     def get_has_portal_account(self, obj):
         return obj.portal_user_id is not None
+
+    def get_care_manager_phone(self, obj):
+        return obj.assigned_care_manager.phone if obj.assigned_care_manager_id else None
+
+    def get_supervisor_phone(self, obj):
+        return obj.default_supervisor.phone if obj.default_supervisor_id else None
+
+    def get_driver_phone(self, obj):
+        return obj.default_driver.phone if obj.default_driver_id else None
 
     def get_portal_username(self, obj):
         return obj.portal_user.username if obj.portal_user_id else None

@@ -6,6 +6,7 @@ import os
 class Document(models.Model):
     CATEGORY_CHOICES = [
         ('Clinical', 'Clinical'),
+        ('Prescription', 'Prescription'),
         ('Legal', 'Legal'),
         ('HR', 'HR'),
         ('Safety', 'Safety'),

@@ -88,7 +88,17 @@ export default function UserManagement() {
       alert('Only Super Admin can suspend other Admin accounts.');
       return;
     }
-    const res = await toggleStaffStatus(user.id);
+    let reason = '';
+    if (user.is_active) {
+      const input = window.prompt(`Enter reason for deactivating ${user.full_name} (required):`);
+      if (input === null) return;
+      reason = input.trim();
+      if (!reason) {
+        alert('A reason is required to deactivate a staff account.');
+        return;
+      }
+    }
+    const res = await toggleStaffStatus(user.id, reason);
     if (res.success) {
       const newSt = user.is_active ? 'Suspended' : 'Activated';
       showBanner(`Account for ${user.full_name} has been ${newSt}.`);
@@ -97,7 +107,9 @@ export default function UserManagement() {
         actor_name: isSuperAdmin ? 'Super Administrator' : 'Admin User',
         action: `${newSt} Account`,
         target_user: `${user.full_name} (${user.role_display || user.role})`,
-        details: `Account status updated on backend. is_active=${!user.is_active}`,
+        details: reason
+          ? `Account status updated on backend. is_active=${!user.is_active}. Reason: ${reason}`
+          : `Account status updated on backend. is_active=${!user.is_active}`,
         timestamp: new Date().toISOString().replace('T', ' ').substring(0, 16),
       });
     } else {

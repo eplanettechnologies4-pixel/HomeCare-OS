@@ -60,11 +60,15 @@ class StaffListSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     employment_status_display = serializers.CharField(source='get_employment_status_display', read_only=True)
     username = serializers.CharField(source='user.username', read_only=True, default='')
+    login_code = serializers.CharField(source='user.username', read_only=True, default='')
     last_login = serializers.DateTimeField(source='user.last_login', read_only=True, default=None)
     platform_allowed_display = serializers.CharField(source='get_platform_allowed_display', read_only=True)
     lifecycle_stage_display = serializers.SerializerMethodField()
     review_due = serializers.SerializerMethodField()
     docs_progress = serializers.SerializerMethodField()
+    docs_completed = serializers.SerializerMethodField()
+    docs_required = serializers.SerializerMethodField()
+    upcoming_duties_count = serializers.SerializerMethodField()
     live_status = serializers.SerializerMethodField()
     live_status_display = serializers.SerializerMethodField()
     today_duty = serializers.SerializerMethodField()
@@ -76,13 +80,14 @@ class StaffListSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'full_name', 'first_name', 'last_name', 'employee_id',
             'role', 'role_display', 'specialization', 'designation', 'working_hours',
-            'status', 'status_display', 'phone', 'email',
+            'status', 'status_display', 'phone', 'email', 'blood_group',
             'photo', 'id_card_front', 'id_card_back',
             'rating', 'hire_date', 'is_active',
-            'username', 'last_login', 'platform_allowed', 'platform_allowed_display',
+            'username', 'login_code', 'last_login', 'platform_allowed', 'platform_allowed_display',
             'employment_status', 'employment_status_display', 'probation_end_date',
             'lifecycle_stage', 'lifecycle_stage_display', 'trainee_started_at',
             'probation_started_at', 'active_since', 'review_due', 'docs_progress',
+            'docs_completed', 'docs_required', 'upcoming_duties_count',
             'live_status', 'live_status_display', 'today_duty', 'today_duty_name',
             'assigned_patients_count',
         ]
@@ -162,28 +167,53 @@ class StaffListSerializer(serializers.ModelSerializer):
             return obj._precomputed_assigned_count
         return 0
 
-    def get_docs_progress(self, obj):
-        if hasattr(obj, '_precomputed_docs_progress'):
-            return obj._precomputed_docs_progress
+    def _get_stage_docs_counts(self, obj):
         stage = getattr(obj, 'lifecycle_stage', None)
         if stage == 'trainee':
             gate = 'trainee_to_probation'
         elif stage == 'probation':
             gate = 'probation_to_active'
         else:
-            return None
+            return 0, 0
         try:
-            total = obj.requirements.filter(requirement_type__gate=gate, requirement_type__is_active=True).count()
-            if total == 0:
-                return None
-            completed = obj.requirements.filter(
-                requirement_type__gate=gate,
-                requirement_type__is_active=True,
-                status__in=['verified', 'waived']
-            ).count()
-            return f"Docs {completed}/{total}"
+            reqs = list(
+                obj.requirements.filter(requirement_type__gate=gate, requirement_type__is_active=True)
+                .select_related('requirement_type')
+            )
+            total = len(reqs)
+            completed = sum(1 for r in reqs if r.status in ('verified', 'waived'))
+            return completed, total
         except Exception:
+            return 0, 0
+
+    def get_docs_completed(self, obj):
+        if hasattr(obj, '_precomputed_docs_completed'):
+            return obj._precomputed_docs_completed
+        completed, _ = self._get_stage_docs_counts(obj)
+        return completed
+
+    def get_docs_required(self, obj):
+        if hasattr(obj, '_precomputed_docs_required'):
+            return obj._precomputed_docs_required
+        _, total = self._get_stage_docs_counts(obj)
+        return total
+
+    def get_upcoming_duties_count(self, obj):
+        if hasattr(obj, '_precomputed_upcoming_duties_count'):
+            return obj._precomputed_upcoming_duties_count
+        try:
+            today = timezone.now().date()
+            return obj.roster_assignments.filter(date__gte=today, is_published=True, is_off=False).count()
+        except Exception:
+            return 0
+
+    def get_docs_progress(self, obj):
+        if hasattr(obj, '_precomputed_docs_progress'):
+            return obj._precomputed_docs_progress
+        completed, total = self._get_stage_docs_counts(obj)
+        if total == 0:
             return None
+        return f"Docs {completed}/{total}"
 
 
 class StaffDetailSerializer(serializers.ModelSerializer):
@@ -384,7 +414,8 @@ class StaffCreateSerializer(serializers.ModelSerializer):
     Creates both the Django User and the linked StaffMember in a single transaction.
     Sets unusable password, lifecycle_stage='trainee', seeds requirements, and returns one-time activation code.
     """
-    username = serializers.CharField(write_only=True, required=False, allow_blank=True, min_length=3)
+    username = serializers.CharField(write_only=True, required=False, allow_blank=True)
+    login_code = serializers.CharField(write_only=True, required=False, allow_blank=True)
     password = serializers.CharField(write_only=True, required=False, allow_blank=True, min_length=8)
     password_confirm = serializers.CharField(write_only=True, required=False, allow_blank=True, min_length=8)
     first_name = serializers.CharField(required=True)
@@ -408,10 +439,10 @@ class StaffCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = StaffMember
         fields = [
-            'id', 'username', 'password', 'password_confirm',
+            'id', 'username', 'login_code', 'password', 'password_confirm',
             'first_name', 'last_name', 'role', 'specialization',
             'phone', 'email', 'employee_id', 'hire_date', 'hourly_rate',
-            'photo', 'id_card_front', 'id_card_back',
+            'photo', 'id_card_front', 'id_card_back', 'blood_group',
             'platform_allowed'
         ]
 
@@ -425,13 +456,25 @@ class StaffCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Last name is required.')
         return value.strip()
 
+    def _validate_login_identifier(self, value, field_label='Login code'):
+        if not value:
+            return ''
+        cleaned = value.strip()
+        if not re.match(r'^[a-z0-9._-]{4,20}$', cleaned):
+            raise serializers.ValidationError(
+                f'{field_label} must be 4 to 20 characters using lowercase letters, digits, dot (.), underscore (_), or hyphen (-).'
+            )
+        if User.objects.filter(username__iexact=cleaned).exists():
+            raise serializers.ValidationError(
+                f'{field_label} "{cleaned}" is already taken. Please choose another.'
+            )
+        return cleaned
+
     def validate_username(self, value):
-        if value:
-            cleaned_username = value.strip()
-            if User.objects.filter(username__iexact=cleaned_username).exists():
-                raise serializers.ValidationError(f'Username "{cleaned_username}" is already taken. Please choose another username.')
-            return cleaned_username
-        return ''
+        return self._validate_login_identifier(value, field_label='Username')
+
+    def validate_login_code(self, value):
+        return self._validate_login_identifier(value, field_label='Login code')
 
     def validate(self, attrs):
         password = attrs.get('password')
@@ -462,7 +505,8 @@ class StaffCreateSerializer(serializers.ModelSerializer):
         return attrs
 
     def create(self, validated_data):
-        username = validated_data.pop('username', '')
+        login_code = validated_data.pop('login_code', '')
+        username = validated_data.pop('username', '') or login_code
         password = validated_data.pop('password', None)
         validated_data.pop('password_confirm', None)
 
@@ -637,7 +681,7 @@ class StaffRequirementTypeSerializer(serializers.ModelSerializer):
         model = StaffRequirementType
         fields = [
             'id', 'code', 'label', 'kind', 'kind_display',
-            'gate', 'gate_display', 'required_count', 'sort_order',
+            'gate', 'gate_display', 'required_count', 'max_count', 'sort_order',
             'is_active', 'requires_expiry'
         ]
 
@@ -730,5 +774,5 @@ class StaffStageEventSerializer(serializers.ModelSerializer):
         model = StaffStageEvent
         fields = [
             'id', 'from_stage', 'to_stage', 'decided_by', 'decided_by_name',
-            'decided_at', 'note'
+            'decided_at', 'is_override', 'is_legacy_placement', 'note'
         ]

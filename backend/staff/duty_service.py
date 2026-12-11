@@ -25,6 +25,162 @@ from patients.models import Patient
 from staff.models import RosterAssignment, RosterWeek, StaffMember
 
 ROSTER_BASED_ROLES = ('nurse', 'physio', 'speech', 'psychologist', 'dietician')
+CLINICAL_DUTY_ROLES = ('doctor', 'nurse', 'physio', 'speech', 'psychologist', 'dietician')
+
+DEFAULT_DUTY_SHIFT_DEFAULTS = {
+    'morning': {'label': 'Morning', 'start_time': '08:00', 'end_time': '16:00', 'duration_hours': 8, 'is_overnight': False},
+    'night': {'label': 'Night', 'start_time': '20:00', 'end_time': '08:00', 'duration_hours': 12, 'is_overnight': True},
+    '24h': {'label': '24 Hours', 'start_time': '08:00', 'end_time': '08:00', 'duration_hours': 24, 'is_overnight': True},
+}
+DEFAULT_DUTY_ALLOWED_PERIODS = ['1_week', '2_weeks', '3_weeks', '4_weeks', '1_month', 'custom']
+
+
+def get_duty_config():
+    shifts = getattr(settings, 'DUTY_SHIFT_DEFAULTS', DEFAULT_DUTY_SHIFT_DEFAULTS)
+    max_staff = int(getattr(settings, 'DUTY_BULK_MAX_STAFF', 20))
+    periods = list(getattr(settings, 'DUTY_ALLOWED_PERIODS', DEFAULT_DUTY_ALLOWED_PERIODS))
+    return {
+        'shifts': shifts,
+        'max_staff_per_request': max_staff,
+        'periods': periods,
+        'max_dates_per_request': 60,
+        'provisional': True,
+    }
+
+
+def resolve_shift_times(shift_kind, start_time=None, end_time=None):
+    shifts = getattr(settings, 'DUTY_SHIFT_DEFAULTS', DEFAULT_DUTY_SHIFT_DEFAULTS)
+    key = (shift_kind or '').strip().lower()
+    if key not in shifts:
+        raise ValidationError({'shift_kind': f"Invalid shift_kind '{shift_kind}'. Expected one of: {', '.join(shifts.keys())}."})
+    meta = shifts[key]
+    st = _parse_time(start_time) if start_time else _parse_time(meta['start_time'])
+    et = _parse_time(end_time) if end_time else _parse_time(meta['end_time'])
+    return key, st, et, meta
+
+
+def compute_shift_window(shift_date, start_t, end_t, *, shift_kind=None, local_tz=None):
+    tz = local_tz or _get_local_tz()
+    is_overnight = (end_t < start_t) or (end_t == start_t and shift_kind == '24h')
+    start_dt = timezone.make_aware(datetime.datetime.combine(shift_date, start_t), timezone=tz)
+    end_dt = timezone.make_aware(
+        datetime.datetime.combine(
+            shift_date + (datetime.timedelta(days=1) if is_overnight else datetime.timedelta()),
+            end_t,
+        ),
+        timezone=tz,
+    )
+    return start_dt, end_dt, is_overnight
+
+
+def _patient_initials(patient):
+    if not patient:
+        return ''
+    parts = [p for p in f"{getattr(patient, 'first_name', '')} {getattr(patient, 'last_name', '')}".split() if p]
+    if not parts:
+        return ''
+    return '.'.join(p[0].upper() for p in parts[:3]) + '.'
+
+
+def find_staff_duty_conflicts(
+    staff,
+    shift_date,
+    start_t,
+    end_t,
+    *,
+    shift_kind=None,
+    is_published=True,
+    target_booking=None,
+    refuse_different_window_overwrite=False,
+    local_tz=None,
+):
+    """
+    Shared overlap & same-day conflict detector used by both schedule_staff_duty
+    and the read-only availability endpoint so both produce identical conflict results.
+    """
+    tz = local_tz or _get_local_tz()
+    start_dt, end_dt, is_overnight = compute_shift_window(
+        shift_date, start_t, end_t, shift_kind=shift_kind, local_tz=tz
+    )
+    conflicts = []
+
+    existing_same_duty = RosterAssignment.objects.filter(
+        staff=staff, date=shift_date, is_published=is_published, is_off=False
+    ).prefetch_related('patients').first()
+    is_expanding_same_shift = bool(
+        existing_same_duty and existing_same_duty.start_time == start_t and existing_same_duty.end_time == end_t
+    )
+
+    if refuse_different_window_overwrite and existing_same_duty and not is_expanding_same_shift:
+        ex_window = existing_same_duty.shift_name or (
+            f"{existing_same_duty.start_time.strftime('%H:%M')}-{existing_same_duty.end_time.strftime('%H:%M')}"
+            if existing_same_duty.start_time and existing_same_duty.end_time else 'Existing Shift'
+        )
+        first_pt = existing_same_duty.patients.first()
+        conflicts.append({
+            'code': 'staff_has_other_shift_that_day',
+            'date': shift_date.isoformat(),
+            'window': ex_window,
+            'patient_initials': _patient_initials(first_pt),
+            'message': f"{staff.full_name} already has a different shift ({ex_window}) on {shift_date}.",
+        })
+
+    # 1. Overlap check against Bookings (excluding cancelled, target_booking, and bookings already on this exact shift)
+    overlap_qs = Booking.objects.filter(assigned_staff=staff).exclude(status=BookingStatus.CANCELLED).select_related('patient')
+    if target_booking:
+        overlap_qs = overlap_qs.exclude(pk=target_booking.pk)
+    if is_expanding_same_shift:
+        overlap_qs = overlap_qs.exclude(roster_assignment=existing_same_duty)
+    overlapping_booking = overlap_qs.filter(scheduled_time__lt=end_dt, shift_end_time__gt=start_dt).first()
+    if overlapping_booking:
+        bk_s = overlapping_booking.scheduled_time.astimezone(tz).strftime('%H:%M') if overlapping_booking.scheduled_time else ''
+        bk_e = overlapping_booking.shift_end_time.astimezone(tz).strftime('%H:%M') if overlapping_booking.shift_end_time else ''
+        conflicts.append({
+            'code': 'booking_overlap',
+            'date': shift_date.isoformat(),
+            'window': f"{bk_s} - {bk_e}".strip(' -') or 'Booked Shift',
+            'patient_initials': _patient_initials(overlapping_booking.patient),
+            'message': f'Overlapping duty conflict: {staff.full_name} already has an assigned shift during this time window on {shift_date}.',
+        })
+
+    # 2. Overlap check against other RosterAssignments (including previous/next day overnight spillover)
+    other_assigns = RosterAssignment.objects.filter(
+        staff=staff,
+        is_off=False,
+        date__range=[shift_date - datetime.timedelta(days=1), shift_date + datetime.timedelta(days=1)],
+    ).prefetch_related('patients')
+    if is_expanding_same_shift:
+        other_assigns = other_assigns.exclude(pk=existing_same_duty.pk)
+    for ea in other_assigns:
+        if ea.start_time and ea.end_time:
+            ea_ov = ea.end_time <= ea.start_time
+            ea_s = timezone.make_aware(datetime.datetime.combine(ea.date, ea.start_time), timezone=tz)
+            ea_e = timezone.make_aware(
+                datetime.datetime.combine(
+                    ea.date + (datetime.timedelta(days=1) if ea_ov else datetime.timedelta()),
+                    ea.end_time,
+                ),
+                timezone=tz,
+            )
+            if max(start_dt, ea_s) < min(end_dt, ea_e):
+                first_pt = ea.patients.first()
+                conflicts.append({
+                    'code': 'roster_overlap',
+                    'date': ea.date.isoformat(),
+                    'window': ea.shift_name or f"{ea.start_time.strftime('%H:%M')} - {ea.end_time.strftime('%H:%M')}",
+                    'patient_initials': _patient_initials(first_pt),
+                    'message': f'Overlapping duty conflict: {staff.full_name} already has roster assignment {ea.shift_name} on {ea.date}.',
+                })
+                break
+
+    return {
+        'conflicts': conflicts,
+        'existing_same_duty': existing_same_duty,
+        'is_expanding_same_shift': is_expanding_same_shift,
+        'start_dt': start_dt,
+        'end_dt': end_dt,
+        'is_overnight': is_overnight,
+    }
 
 DAY_NAME_TO_INT = {
     'mon': 0, 'monday': 0, '0': 0,
@@ -221,6 +377,9 @@ def schedule_staff_duty(
     notes='',
     exact_weekdays=False,
     check_permissions=True,
+    shift_kind=None,
+    refuse_different_window_overwrite=False,
+    allow_supervised_trainee=False,
 ):
     """
     Shared service that creates/updates RosterWeek + RosterAssignment + linked Bookings
@@ -234,7 +393,8 @@ def schedule_staff_duty(
     if not staff.is_active:
         raise ValidationError({'error': f'Cannot schedule duty for inactive staff member {staff.full_name}.'})
     if getattr(staff, 'lifecycle_stage', None) == 'trainee':
-        raise ValidationError({'error': f'Staff member {staff.full_name} is currently a Trainee and cannot be scheduled for clinical duties.'})
+        if not (allow_supervised_trainee and (supervisor or buddy_staff)):
+            raise ValidationError({'error': f'Staff member {staff.full_name} is currently a Trainee and cannot be scheduled for clinical duties.'})
 
     if isinstance(date, str):
         date = datetime.date.fromisoformat(date)
@@ -247,7 +407,8 @@ def schedule_staff_duty(
     end_t = _parse_time(end_time)
     if not start_t or not end_t:
         raise ValidationError({'error': 'start_time and end_time are required.'})
-    if start_t == end_t:
+    normalized_shift_kind = (shift_kind or '').strip().lower() or None
+    if start_t == end_t and normalized_shift_kind != '24h':
         raise ValidationError({'error': 'Shift end time cannot be identical to start time.'})
 
     transport_info = resolve_transport_fields(
@@ -281,17 +442,21 @@ def schedule_staff_duty(
                 patient_objs.append(p_obj)
 
     local_tz = _get_local_tz()
-    is_overnight = (end_t <= start_t)
+    is_overnight = (end_t < start_t) or (end_t == start_t and normalized_shift_kind == '24h')
     target_dates = _resolve_target_dates(
         date,
         repeat_days=repeat_days,
         repeat_until=repeat_until,
         exact_weekdays=exact_weekdays,
     )
-    shift_label = f"{start_t.strftime('%I:%M %p').lstrip('0')} - {end_t.strftime('%I:%M %p').lstrip('0')}"
+    if normalized_shift_kind == '24h' and start_t == end_t:
+        shift_label = f"24 Hours ({start_t.strftime('%I:%M %p').lstrip('0')} - {end_t.strftime('%I:%M %p').lstrip('0')})"
+    else:
+        shift_label = f"{start_t.strftime('%I:%M %p').lstrip('0')} - {end_t.strftime('%I:%M %p').lstrip('0')}"
     is_independent = not (supervisor or buddy_staff or eff_driver)
 
     created_assignments = []
+    merged_count = 0
     linked_bookings = []
     max_weekly_hours = getattr(settings, 'ROSTER_MAX_WEEKLY_HOURS', 60)
     total_week_hours = 0.0
@@ -300,55 +465,31 @@ def schedule_staff_duty(
 
     with transaction.atomic():
         for shift_date in target_dates:
-            start_dt = timezone.make_aware(datetime.datetime.combine(shift_date, start_t), timezone=local_tz)
-            end_dt = timezone.make_aware(
-                datetime.datetime.combine(
-                    shift_date + (datetime.timedelta(days=1) if is_overnight else datetime.timedelta()),
-                    end_t,
-                ),
-                timezone=local_tz,
+            conflict_check = find_staff_duty_conflicts(
+                staff,
+                shift_date,
+                start_t,
+                end_t,
+                shift_kind=normalized_shift_kind,
+                is_published=is_published,
+                target_booking=target_booking,
+                refuse_different_window_overwrite=refuse_different_window_overwrite,
+                local_tz=local_tz,
             )
+            start_dt = conflict_check['start_dt']
+            end_dt = conflict_check['end_dt']
+            existing_same_duty = conflict_check['existing_same_duty']
+            is_expanding_same_shift = conflict_check['is_expanding_same_shift']
 
-            # Existing duty on the same (staff, date, is_published) can be expanded with more patients
-            # ONLY if the shift window is identical; a different overlapping time window is a conflict.
-            existing_same_duty = RosterAssignment.objects.filter(
-                staff=staff, date=shift_date, is_published=is_published, is_off=False
-            ).first()
-            is_expanding_same_shift = bool(
-                existing_same_duty and existing_same_duty.start_time == start_t and existing_same_duty.end_time == end_t
-            )
-
-            # 1. Overlap check against Bookings (excluding cancelled, target_booking, and bookings already on this exact shift)
-            overlap_qs = Booking.objects.filter(assigned_staff=staff).exclude(status=BookingStatus.CANCELLED)
-            if target_booking:
-                overlap_qs = overlap_qs.exclude(pk=target_booking.pk)
-            if is_expanding_same_shift:
-                overlap_qs = overlap_qs.exclude(roster_assignment=existing_same_duty)
-            if overlap_qs.filter(scheduled_time__lt=end_dt, shift_end_time__gt=start_dt).exists():
+            if conflict_check['conflicts']:
+                first_conflict = conflict_check['conflicts'][0]
                 raise ValidationError({
-                    'error': f'Overlapping duty conflict: {staff.full_name} already has an assigned shift during this time window on {shift_date}.'
+                    'code': first_conflict['code'],
+                    'error': first_conflict['message'],
                 })
 
-            # 2. Overlap check against other RosterAssignments
-            other_assigns = RosterAssignment.objects.filter(
-                staff=staff,
-                is_off=False,
-                date__range=[shift_date - datetime.timedelta(days=1), shift_date + datetime.timedelta(days=1)],
-            )
             if is_expanding_same_shift:
-                other_assigns = other_assigns.exclude(pk=existing_same_duty.pk)
-            for ea in other_assigns:
-                if ea.start_time and ea.end_time:
-                    ea_ov = ea.end_time <= ea.start_time
-                    ea_s = timezone.make_aware(datetime.datetime.combine(ea.date, ea.start_time), timezone=local_tz)
-                    ea_e = timezone.make_aware(
-                        datetime.datetime.combine(ea.date + (datetime.timedelta(days=1) if ea_ov else datetime.timedelta()), ea.end_time),
-                        timezone=local_tz,
-                    )
-                    if max(start_dt, ea_s) < min(end_dt, ea_e):
-                        raise ValidationError({
-                            'error': f'Overlapping duty conflict: {staff.full_name} already has roster assignment {ea.shift_name} on {ea.date}.'
-                        })
+                merged_count += 1
 
             # 3. Weekly hours check
             shift_hours = round((end_dt - start_dt).total_seconds() / 3600.0, 2)
@@ -528,6 +669,7 @@ def schedule_staff_duty(
         'is_overnight': is_overnight,
         'is_independent': is_independent,
         'shift_label': shift_label,
+        'was_merged': merged_count > 0 and merged_count == len(created_assignments),
     }
 
 
@@ -888,6 +1030,333 @@ def assign_patient_duty(
         'warning': None,
         'transport_mode': booking.transport_mode,
         'transport_needed': booking.transport_needed,
+    }
+
+
+def resolve_period_bounds(start_date, period, *, repeat_days=None, end_date=None):
+    """
+    Resolves (start_date, period, repeat_days, end_date) into (eff_repeat_days, eff_end_date, target_dates).
+    Supported periods: '1_week', '2_weeks', '3_weeks', '1_month', 'custom'.
+    """
+    if isinstance(start_date, str):
+        start_date = datetime.date.fromisoformat(start_date.strip()[:10])
+    if isinstance(end_date, str) and end_date.strip():
+        end_date = datetime.date.fromisoformat(end_date.strip()[:10])
+    elif not isinstance(end_date, datetime.date):
+        end_date = None
+
+    allowed = list(getattr(settings, 'DUTY_ALLOWED_PERIODS', DEFAULT_DUTY_ALLOWED_PERIODS))
+    p_key = (period or '1_week').strip().lower()
+    if p_key not in allowed:
+        raise ValidationError({'period': f"Invalid period '{period}'. Expected one of: {', '.join(allowed)}."})
+
+    if p_key == '1_week':
+        eff_end = start_date + datetime.timedelta(days=6)
+    elif p_key == '2_weeks':
+        eff_end = start_date + datetime.timedelta(days=13)
+    elif p_key == '3_weeks':
+        eff_end = start_date + datetime.timedelta(days=20)
+    elif p_key == '4_weeks':
+        eff_end = start_date + datetime.timedelta(days=27)
+    elif p_key == '1_month':
+        eff_end = start_date + datetime.timedelta(days=29)
+    else:
+        if not end_date:
+            raise ValidationError({'end_date': 'end_date is required when period is custom.'})
+        if end_date < start_date:
+            raise ValidationError({'end_date': 'end_date cannot be earlier than start_date.'})
+        eff_end = end_date
+
+    eff_days = list(repeat_days) if repeat_days else ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+    target_dates = _resolve_target_dates(start_date, repeat_days=eff_days, repeat_until=eff_end, exact_weekdays=True)
+    return eff_days, eff_end, target_dates
+
+
+def assign_patient_duties_bulk(
+    *,
+    actor,
+    patient,
+    staff_ids,
+    shift_kind,
+    start_date,
+    period='1_week',
+    end_date=None,
+    repeat_days=None,
+    start_time=None,
+    end_time=None,
+    care_manager=None,
+    update_care_manager=False,
+    supervisor=None,
+    buddy_staff=None,
+    driver=None,
+    driver_pickup_time=None,
+    transport_mode=None,
+    transport_needed=None,
+    transport_notes='',
+    notes='',
+    is_published=True,
+    check_permissions=True,
+):
+    """
+    Assigns a LONG_TERM patient to multiple staff members in separate per-staff transactions.
+    Never returns a blanket success when some staff fail or are skipped.
+    """
+    if check_permissions and actor is not None and not _can_schedule_duty_user(actor):
+        raise PermissionDenied('You do not have permission to assign staff duties.')
+
+    if not patient:
+        raise ValidationError({'error': 'Patient is required.'})
+
+    if getattr(patient, 'care_type', None) == CareType.SHORT_TERM:
+        raise ValidationError({
+            'code': 'short_term_not_supported_in_bulk',
+            'error': 'Bulk duty assignment is only supported for LONG_TERM patients. Use the short-term shift form instead.',
+        })
+
+    if not isinstance(staff_ids, (list, tuple)) or len(staff_ids) == 0:
+        raise ValidationError({'staff_ids': 'At least one staff_id is required.'})
+
+    # Deduplicate preserving order
+    dedup_ids = []
+    seen_ids = set()
+    for raw_id in staff_ids:
+        try:
+            sid = int(raw_id)
+        except (TypeError, ValueError):
+            raise ValidationError({'staff_ids': f'Invalid staff_id: {raw_id}'})
+        if sid not in seen_ids:
+            seen_ids.add(sid)
+            dedup_ids.append(sid)
+
+    max_staff = int(getattr(settings, 'DUTY_BULK_MAX_STAFF', 20))
+    if len(dedup_ids) > max_staff:
+        raise ValidationError({
+            'code': 'max_staff_exceeded',
+            'error': f'Cannot assign more than {max_staff} staff members in a single request.',
+        })
+
+    norm_shift_kind, start_t, end_t, _ = resolve_shift_times(shift_kind, start_time=start_time, end_time=end_time)
+
+    if isinstance(start_date, str):
+        shift_start = datetime.date.fromisoformat(start_date.strip()[:10])
+    elif isinstance(start_date, datetime.date):
+        shift_start = start_date
+    else:
+        shift_start = timezone.now().astimezone(_get_local_tz()).date()
+
+    eff_repeat_days, eff_end_date, _ = resolve_period_bounds(
+        shift_start, period, repeat_days=repeat_days, end_date=end_date
+    )
+
+    if update_care_manager:
+        if care_manager and getattr(care_manager, 'lifecycle_stage', None) == 'trainee':
+            raise ValidationError({'care_manager_id': f'Staff member {care_manager.full_name} is a Trainee and cannot be Care Manager.'})
+        if patient.assigned_care_manager_id != (care_manager.id if care_manager else None):
+            patient.assigned_care_manager = care_manager
+            patient.save(update_fields=['assigned_care_manager'])
+
+    staff_map = {
+        s.id: s for s in StaffMember.objects.select_related('user').filter(pk__in=dedup_ids)
+    }
+
+    results = []
+    counts = {'created': 0, 'merged': 0, 'skipped': 0, 'error': 0}
+
+    for sid in dedup_ids:
+        member = staff_map.get(sid)
+        if not member:
+            counts['error'] += 1
+            results.append({
+                'staff_id': sid,
+                'staff_name': '',
+                'status': 'error',
+                'code': 'staff_not_found',
+                'message': f'Staff member #{sid} not found.',
+                'duty_id': None,
+                'assignment_ids': [],
+                'booking_ids': [],
+                'duty_pin_id': None,
+                'warning': None,
+            })
+            continue
+
+        if not member.is_active:
+            counts['error'] += 1
+            results.append({
+                'staff_id': sid,
+                'staff_name': member.full_name,
+                'status': 'error',
+                'code': 'staff_inactive',
+                'message': f'{member.full_name} is inactive and cannot be assigned.',
+                'duty_id': None,
+                'assignment_ids': [],
+                'booking_ids': [],
+                'duty_pin_id': None,
+                'warning': None,
+            })
+            continue
+
+        if getattr(member, 'lifecycle_stage', None) in ('trainee', 'probation') and not (supervisor or buddy_staff):
+            counts['skipped'] += 1
+            results.append({
+                'staff_id': sid,
+                'staff_name': member.full_name,
+                'status': 'skipped',
+                'code': 'supervisor_required',
+                'message': f'{member.full_name} ({member.get_lifecycle_stage_display()}) requires a supervisor or buddy staff to be assigned.',
+                'duty_id': None,
+                'assignment_ids': [],
+                'booking_ids': [],
+                'duty_pin_id': None,
+                'warning': None,
+            })
+            continue
+
+        try:
+            res = schedule_staff_duty(
+                actor=actor,
+                staff=member,
+                patients=[patient],
+                date=shift_start,
+                start_time=start_t,
+                end_time=end_t,
+                supervisor=supervisor,
+                buddy_staff=buddy_staff,
+                driver=driver,
+                driver_pickup_time=driver_pickup_time,
+                transport_needed=transport_needed,
+                transport_mode=transport_mode,
+                transport_notes=transport_notes,
+                is_published=is_published,
+                repeat_days=eff_repeat_days,
+                repeat_until=eff_end_date,
+                care_type=CareType.LONG_TERM,
+                notes=notes,
+                exact_weekdays=True,
+                check_permissions=False,
+                shift_kind=norm_shift_kind,
+                refuse_different_window_overwrite=True,
+                allow_supervised_trainee=bool(supervisor or buddy_staff),
+            )
+            item_status = 'merged' if res.get('was_merged') else 'created'
+            counts[item_status] += 1
+            results.append({
+                'staff_id': sid,
+                'staff_name': member.full_name,
+                'status': item_status,
+                'code': item_status,
+                'message': (
+                    f"Merged {patient.full_name} into existing shift for {member.full_name}."
+                    if item_status == 'merged'
+                    else f"Assigned {len(res['assignments'])} shift(s) for {member.full_name}."
+                ),
+                'duty_id': res['assignment'].id if res.get('assignment') else None,
+                'assignment_ids': [a.id for a in res.get('assignments', [])],
+                'booking_ids': [b.id for b in res.get('bookings', [])],
+                'duty_pin_id': res['duty_pin'].id if res.get('duty_pin') else None,
+                'warning': res.get('warning'),
+            })
+        except ValidationError as exc:
+            detail = exc.detail
+            if isinstance(detail, dict):
+                err_code = str(detail.get('code') or 'validation_error')
+                err_msg = str(detail.get('error') or detail.get('detail') or detail)
+            elif isinstance(detail, list):
+                err_code = 'validation_error'
+                err_msg = str(detail[0])
+            else:
+                err_code = 'validation_error'
+                err_msg = str(detail)
+
+            if err_code in ('staff_has_other_shift_that_day', 'booking_overlap', 'roster_overlap'):
+                item_status = 'skipped'
+            else:
+                item_status = 'error'
+            counts[item_status] += 1
+            results.append({
+                'staff_id': sid,
+                'staff_name': member.full_name,
+                'status': item_status,
+                'code': err_code,
+                'message': err_msg,
+                'duty_id': None,
+                'assignment_ids': [],
+                'booking_ids': [],
+                'duty_pin_id': None,
+                'warning': None,
+            })
+
+    return {
+        'patient_id': patient.id,
+        'shift_kind': norm_shift_kind,
+        'period': period,
+        'results': results,
+        'summary': {
+            'total': len(results),
+            'created': counts['created'],
+            'merged': counts['merged'],
+            'skipped': counts['skipped'],
+            'error': counts['error'],
+            'all_succeeded': (counts['skipped'] == 0 and counts['error'] == 0),
+        },
+    }
+
+
+def get_staff_availability(*, date_from, date_to, shift_kind, repeat_days=None):
+    """
+    Read-only availability check per active clinical staff across [date_from, date_to]
+    for a given shift_kind, using the exact same conflict logic as schedule_staff_duty.
+    Returns patient initials ONLY for privacy.
+    """
+    if isinstance(date_from, str):
+        date_from = datetime.date.fromisoformat(date_from.strip()[:10])
+    if isinstance(date_to, str):
+        date_to = datetime.date.fromisoformat(date_to.strip()[:10])
+    if date_to < date_from:
+        raise ValidationError({'date_to': 'date_to cannot be earlier than date_from.'})
+
+    norm_shift_kind, start_t, end_t, _ = resolve_shift_times(shift_kind)
+    eff_days = list(repeat_days) if repeat_days else ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
+    target_dates = _resolve_target_dates(date_from, repeat_days=eff_days, repeat_until=date_to, exact_weekdays=True)
+    local_tz = _get_local_tz()
+
+    clinical_staff = list(
+        StaffMember.objects.filter(is_active=True, role__in=CLINICAL_DUTY_ROLES).order_by('role', 'first_name', 'last_name')
+    )
+
+    staff_availability = []
+    for member in clinical_staff:
+        member_conflicts = []
+        for shift_date in target_dates:
+            res = find_staff_duty_conflicts(
+                member,
+                shift_date,
+                start_t,
+                end_t,
+                shift_kind=norm_shift_kind,
+                is_published=True,
+                refuse_different_window_overwrite=True,
+                local_tz=local_tz,
+            )
+            for c in res['conflicts']:
+                member_conflicts.append({
+                    'date': c['date'],
+                    'window': c['window'],
+                    'code': c['code'],
+                    'patient_initials': c['patient_initials'],
+                })
+        staff_availability.append({
+            'staff_id': member.id,
+            'available': len(member_conflicts) == 0,
+            'conflicts': member_conflicts,
+        })
+
+    return {
+        'date_from': date_from.isoformat(),
+        'date_to': date_to.isoformat(),
+        'shift_kind': norm_shift_kind,
+        'dates_checked': len(target_dates),
+        'staff': staff_availability,
     }
 
 
